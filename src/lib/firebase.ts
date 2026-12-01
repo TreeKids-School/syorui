@@ -1,5 +1,5 @@
 import { initializeApp } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
+import { initializeFirestore, memoryLocalCache, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 
 const firebaseConfig = {
@@ -12,5 +12,9 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app);
+// SDKが検索結果と再開位置を保持し、再読込時も追加・変更・削除を同期する。
+// IndexedDBのない環境ではメモリキャッシュへ戻す。
+export const db = initializeFirestore(app, {
+  localCache: typeof indexedDB === 'undefined' ? memoryLocalCache() : persistentLocalCache({tabManager:persistentMultipleTabManager()}),
+});
 export const auth = getAuth(app);

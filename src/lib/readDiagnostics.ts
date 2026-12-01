@@ -4,7 +4,7 @@ const metric=(label:string)=>{if(!metrics.has(label))metrics.set(label,{label,re
 /** Counts observed returned documents only; not a replacement for Firebase billing metrics. */
 export async function measureRead<T>(label:string,request:Promise<T>):Promise<T>{
   const entry=metric(label);entry.requests++;
-  try{const value=await request,snapshot=value as any;if(!snapshot.metadata?.fromCache)entry.documents+=Array.isArray(snapshot.docs)?Math.max(1,snapshot.docs.length):1;else entry.reused++;return value;}
+  try{const value=await request,snapshot=value as any;if(snapshot.incrementalReadUsage){entry.documents+=snapshot.incrementalReadUsage.serverReads;if(snapshot.incrementalReadUsage.cacheDocuments)entry.reused++;}else if(!snapshot.metadata?.fromCache)entry.documents+=Array.isArray(snapshot.docs)?Math.max(1,snapshot.docs.length):1;else entry.reused++;return value;}
   catch(error){entry.failures++;throw error;}
 }
 export function markReadReuse(label:string){metric(label).reused++;}

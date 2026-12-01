@@ -23,10 +23,10 @@ import {
 } from 'lucide-react';
 import {
   doc,
-  getDoc as firestoregetDoc,
+  getDocFromServer as firestoregetDoc,
   serverTimestamp,
   collection,
-  getDocs as firestoregetDocs
+  getDocsFromServer as firestoregetDocs
 } from 'firebase/firestore';
 const getDocs=measureReads('強行シート',firestoregetDocs);
 const getDoc=measureReads('強行シート',firestoregetDoc);

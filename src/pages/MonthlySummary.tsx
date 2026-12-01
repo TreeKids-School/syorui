@@ -1,4 +1,6 @@
 import {FuturePlanConflictNotice} from '../components/FuturePlanConflictNotice';
+import {getSynchronizedDocs} from '../lib/synchronizedQuery';
+import {resolveSummaryMonth,readSummaryMonth,rememberSummaryMonth} from '../lib/summaryMonthNavigation';
 import {futurePlanConflicts,treeCommunicationConflicts} from '../lib/futurePlanConflicts';
 import {groupSupportDailyRecords} from '../lib/supportDailyRecords';
 import {officeAttendanceDates} from '../lib/supportOfficeAttendance';
@@ -84,6 +86,7 @@ import {
   documentId,
   doc,
   getDoc,
+  type Query,
   serverTimestamp,
   writeBatch
 } from 'firebase/firestore';
@@ -139,7 +142,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   offices 
 }) => {
   const navigate = useNavigate();
-  const [searchParams]=useSearchParams();
+  const [searchParams,setSearchParams]=useSearchParams();
   const authorShortcut=searchParams.get('settings')==='implementation-author';
   const childrenData = useMemo(() => allChildrenData.filter(child => !child.archived), [allChildrenData]);
   
@@ -148,10 +151,13 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   const officeName = currentOffice ? currentOffice.name : 'Search';
 
   // 対象月 (YYYY-MM)
-  const [currentMonth, setCurrentMonth] = useState(() => {
-    const requested=searchParams.get('month')||'';
-    return /^\d{4}-(0[1-9]|1[0-2])$/.test(requested)?requested:japanDateKey().slice(0,7);
-  });
+  const accountId=auth.currentUser?.uid||'';
+  const currentMonth=resolveSummaryMonth(searchParams.get('month'),readSummaryMonth(accountId,selectedOfficeId));
+  const setCurrentMonth=(month:string)=>setSearchParams(previous=>{const next=new URLSearchParams(previous);next.set('month',month);return next;},{replace:true});
+  useEffect(()=>{
+    rememberSummaryMonth(accountId,selectedOfficeId,currentMonth);
+    if(searchParams.get('month')!==currentMonth)setSearchParams(previous=>{const next=new URLSearchParams(previous);next.set('month',currentMonth);return next;},{replace:true});
+  },[accountId,selectedOfficeId,currentMonth,searchParams,setSearchParams]);
 
   const [isLoading, setIsLoading] = useState(true);
   const [monthlyReadError, setMonthlyReadError] = useState('');
@@ -606,7 +612,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     
     const readMeter=createTableReadMeter(selectedOfficeId,currentMonth);
     readMeter.skip('ツリー通信（初期取得なし）');
-    const readDocs=((request:any)=>readMeter.measure('日報・出席',getDocs(request))) as typeof getDocs;
+    const readDocs=(key:string,request:Query)=>readMeter.measure('日報・出席',getSynchronizedDocs(`${readScope}:${key}`,request));
     const readDoc=((request:any)=>readMeter.measure('完了状態・表設定',getDoc(request))) as typeof getDoc;
     try {
       // 1. daily_reports の一括取得
@@ -615,7 +621,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
         where('planMonth', '==', currentMonth),
         where('officeId', '==', selectedOfficeId)
       );
-      const [dailySnap,completionSnap]=await Promise.all([measureRead('実施状況・当月の日報',readDocs(dailyQuery)),measureRead('実施状況・当月の完了状態',readDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth))))]);
+      const [dailySnap,completionSnap]=await Promise.all([measureRead('実施状況・当月の日報',readDocs('daily_reports',dailyQuery)),measureRead('実施状況・当月の完了状態',readDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth))))]);
       if(adoptionScope.current===readScope)setCompletedChildren({scope:readScope,ids:completedImplementationChildren(completionSnap.exists()?completionSnap.data():null)});
       
       const reportsGrouped: Record<string, Record<string, any>> = {};
@@ -637,12 +643,12 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       const endPathPrefixed = `${selectedOfficeId}_${currentMonth}-31`;
 
       const [reportsSnap1, reportsSnap2] = await Promise.all([
-        readDocs(query(
+        readDocs('reports:legacy',query(
           collection(db, 'reports'),
           where(documentId(), '>=', startPath),
           where(documentId(), '<=', endPath)
         )),
-        selectedOfficeId ? readDocs(query(
+        selectedOfficeId ? readDocs('reports:office',query(
           collection(db, 'reports'),
           where(documentId(), '>=', startPathPrefixed),
           where(documentId(), '<=', endPathPrefixed)

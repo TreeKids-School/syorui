@@ -1,4 +1,5 @@
 import {AccountTasksProvider} from './components/AccountTasksProvider';
+import {getSynchronizedDocs} from './lib/synchronizedQuery';
 import {DocumentAccessBoundary} from './components/DocumentAccessBoundary';
 import {OfficeNavigationContext} from './components/OfficeNavigationContext';
 import {setAuditActor,setAuditChildren} from './lib/documentAudit';
@@ -8,7 +9,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import type { User } from 'firebase/auth';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, getDocsFromServer, getDocFromServer, doc, query } from 'firebase/firestore';
+import { collection, getDocFromServer, doc, query } from 'firebase/firestore';
 import { auth, db } from './lib/firebase';
 import { Layout } from './components/Layout';
 import { ChildList } from './pages/ChildList';
@@ -53,7 +54,7 @@ function AppContent({ user }: { user: User }) {
       officeLoadInFlight.current = true;
       setOfficeReadError('');
       try {
-        const oSnap = await getDocsFromServer(query(collection(db, 'offices')));
+        const oSnap = await getSynchronizedDocs('offices',query(collection(db, 'offices')));
         const oList = oSnap.docs.map(d => ({ id: d.id, name: d.data().name }));
         setOffices(oList);
 
@@ -81,7 +82,7 @@ function AppContent({ user }: { user: User }) {
     setReadError('');
     try {
       const q = query(collection(db, COLLECTION_NAME));
-      const snapshot = await measureRead('起動時の児童一覧',getDocsFromServer(q));
+      const snapshot = await measureRead('起動時の児童一覧',getSynchronizedDocs('children',q));
       const childList = snapshot.docs.map(d => {
         const fd = d.data();
 

@@ -53,7 +53,7 @@ import { ResultImportModal } from '../components/ResultImportModal';
 import { parseGoalsText } from '../lib/utils';
 import { performUndo, performRedo, type ImportHistoryAction } from '../lib/importHistory';
 import {
-  doc, getDoc as firestoregetDoc, getDocs as firestoregetDocs,
+  doc, getDocFromServer as firestoregetDoc, getDocsFromServer as firestoregetDocs,
   collection, query, where, documentId,
   serverTimestamp
 } from 'firebase/firestore';

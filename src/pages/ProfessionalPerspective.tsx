@@ -26,7 +26,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Plus, Printer, Settings, Download, CheckCircle2, UploadCloud, Archive } from 'lucide-react';
 import {
-  doc, serverTimestamp, collection, query, where, getDocs as firestoregetDocs, runTransaction
+  doc, serverTimestamp, collection, query, where, getDocsFromServer as firestoregetDocs, runTransaction
 } from 'firebase/firestore';
 const getDocs=measureReads('個別支援計画書',firestoregetDocs);
 
