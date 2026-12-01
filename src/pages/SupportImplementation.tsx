@@ -1,9 +1,17 @@
+import {unifyFuturePlan} from '../lib/unifyFuturePlan';
+import {TreeDateCheck} from '../components/TreeDateCheck';
+import {checkTreeDates} from '../lib/treeDateCheck';
+import {FuturePlanConflictNotice} from '../components/FuturePlanConflictNotice';
+import {futurePlanConflicts,treeCommunicationConflicts,futurePlanComparisonRows,resolveFuturePlanConflict,type FuturePlanConflict,type FuturePlanResolution} from '../lib/futurePlanConflicts';
+import {groupSupportDailyRecords,supportDateIsVisible,supportDailyUpdate} from '../lib/supportDailyRecords';
+import {DocumentReviewProvider,DocumentReviewToolbar} from '../components/DocumentReview';
+import {createDeferredTreeReader,collectOfficeTreeTexts,treeRequestDates,type TreeSourceRecord} from '../lib/deferredTreeCommunications';
 import {notifyAccountTasksChanged} from '../lib/accountTaskEvents';
 import {useDocumentAccess} from '../components/DocumentAccessBoundary';
 import {supportGoalContext} from '../lib/treeCommunicationCopy';
 import {adoptedTreeCommunications} from '../lib/adoptedTreeCommunications';
 import {implementationCompletionPath,completedImplementationChildren} from '../lib/implementationCompletion';
-import {syncSupportRowsByDate,updateSupportRowContent} from '../lib/supportRowEditing';
+import {updateSupportRowContent,moveSupportRowDate} from '../lib/supportRowEditing';
 import {createPortal} from 'react-dom';
 import {measureReads} from '../lib/readDiagnostics';
 import {appendDocumentAudit} from '../lib/documentAudit';
@@ -118,7 +126,13 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
   const [isConverting, setIsConverting] = useState(false);
   // 日付編集中の行インデックス (null = 全行ロック)
   const [editingDateKey, setEditingDateKey] = useState<string | null>(null);
-  const isNewsletterCollapsed = false;
+  const [isNewsletterCollapsed,setIsNewsletterCollapsed]=useState(true);
+  const [treeLoading,setTreeLoading]=useState(false),[treeError,setTreeError]=useState('');
+  const deferredTree=React.useRef(createDeferredTreeReader(getMonthlyTreeCommunications));
+  const sourceReports=React.useRef<{scope:string;records:TreeSourceRecord[]}>({scope:'',records:[]});
+  const originalExternal=React.useRef(new Map<string,string>());
+  const originalDocumentFutures=React.useRef(new Map<string,string>());
+  useEffect(()=>{setIsNewsletterCollapsed(true);setTreeError('');setTreeLoading(false);deferredTree.current.clear();},[childId,currentMonth,selectedOfficeId]);
   const [monthlySettings, setMonthlySettings] = useState<any>(null);
   const [availableProfPlans, setAvailableProfPlans] = useState<ProfessionalPlanDoc[]>([]);
   const [loginStaffName, setLoginStaffName] = useState<string>("");
@@ -284,7 +298,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       queries.push(getDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth))));
       // children/{childId}/app_categories/書類管理/tree_communications の取得
       queries.push(
-        getMonthlyTreeCommunications(childId, selectedOfficeId, currentMonth)
+        Promise.resolve({docs:[],empty:true,forEach:()=>{}})
       );
 
       const results = await Promise.all(queries);
@@ -297,6 +311,10 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       const reportSnap1 = results[4] as any;
       const reportSnap2 = officeId ? results[5] as any : null;
       const treeCommSnap = results[results.length - 1] as any;
+      deferredTree.current.clear();
+      sourceReports.current={scope,records:[...reportSnap1.docs,...(reportSnap2?.docs||[])].map((record:any)=>({id:record.id,data:record.data()}))};
+      originalExternal.current=new Map(dailySnap.docs.map((record:any)=>[record.id,record.data().content?.externalInfo||record.data().externalInfo||'']));
+      originalDocumentFutures.current=new Map(dailySnap.docs.map((record:any)=>[record.id,record.data().content?.futurePlan||'']));
       const completionSnap=results[results.length-2] as any;
       setMonthCompletion({scope,completed:completedImplementationChildren(completionSnap.exists()?completionSnap.data():null).has(childId)});
       setCompletionError('');
@@ -476,74 +494,27 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       for (const date of Object.keys(futurePlanMap)) if (!attendanceDates.has(date)) delete futurePlanMap[date];
 
       // daily_reports の処理
-      const savedRowsGrouped: Record<string, any[]> = {};
-      dailySnap.docs.forEach((d: any) => {
-        const data = d.data();
-        if (!selectedChild || !excelExportOfficePriority(data, d.id, selectedChild, selectedOfficeId, currentMonth)) return;
-        let dateStr = "";
-        let dObj: Date | null = null;
-
-        // 日付の解析 (Timestamp または 文字列)
-        if (data.date && typeof data.date.toDate === 'function') {
-          const dateObj = data.date.toDate();
-          dObj = dateObj;
-          dateStr = `${dateObj.getMonth() + 1}月${dateObj.getDate()}日`;
-        } else if (typeof data.date === 'string') {
-          const parts = data.date.split('-');
-          if (parts.length === 3) {
-            const mNum = parseInt(parts[1], 10);
-            const dNum = parseInt(parts[2], 10);
-            dateStr = `${mNum}月${dNum}日`;
-            dObj = new Date(parseInt(parts[0], 10), mNum - 1, dNum);
-          } else {
-            const parsed = new Date(data.date);
-            if (!isNaN(parsed.getTime())) {
-              dObj = parsed;
-              dateStr = `${dObj.getMonth() + 1}月${dObj.getDate()}日`;
-            } else {
-              dateStr = data.date;
-            }
-          }
-        }
-
-        if (dateStr) {
-          const [targetYear, targetMonth] = meta.month.split('-');
-          if (dObj) {
-            if (dObj.getFullYear() !== parseInt(targetYear, 10) || (dObj.getMonth() + 1) !== parseInt(targetMonth, 10)) {
-              return; // 対象月以外はスキップ
-            }
-          }
-
-          const externalInfo = data.content?.externalInfo || data.externalInfo || "";
-          const supportContent = data.content?.supportContent || [];
-          const resultInfo = data.content?.resultInfo || "";
-          const futurePlan = data.content?.futurePlan || "";
-          const isVerified = data.content?.isVerified || false;
-          const staffId = data.staffId || data.staffName || "";
-
-          if (!savedRowsGrouped[dateStr]) savedRowsGrouped[dateStr] = [];
-          savedRowsGrouped[dateStr].push({
-            id: d.id,
-            ...data,
-            date: dateStr,
-            staffId,
-            content: { externalInfo, supportContent, resultInfo, futurePlan, isVerified }
-          });
-        }
-      });
+      const savedRowsGrouped = selectedChild ? groupSupportDailyRecords(
+        dailySnap.docs.map((d:any)=>({id:d.id,data:d.data()})), selectedChild, selectedOfficeId, currentMonth,
+      ) : {};
+      for(const list of Object.values(savedRowsGrouped)) for(const saved of list) {
+        saved.content={externalInfo:saved.content?.externalInfo||saved.externalInfo||'',supportContent:saved.content?.supportContent||[],resultInfo:saved.content?.resultInfo||'',futurePlan:saved.content?.futurePlan||'',futurePlanResolution:saved.content?.futurePlanResolution,isVerified:saved.content?.isVerified||false};
+        saved.staffId=saved.staffId||saved.staffName||'';
+      }
 
       // 統合（ツリー通信の日付 or 今後の予定の日付 or 保存済みの日付）
       const allDates = Array.from(new Set([
         ...Object.keys(newsMap), 
         ...Object.keys(futurePlanMap), 
-        ...Object.keys(savedRowsGrouped)
+        ...Object.keys(savedRowsGrouped),
+        ...attendanceDates
       ]));
       const monthNum = parseInt(meta.month.split('-')[1] || '0', 10);
       const excludedDatesSet = new Set(meta.excludedDates || []);
 
       const targetDates = allDates.filter(d => {
         if (!attendanceDates.has(d)) return false;
-        if (excludedDatesSet.has(d)) return false;
+        if (!supportDateIsVisible(d,[...excludedDatesSet],savedRowsGrouped[d]||[])) return false;
         const m = d.match(/^(\d+)月/);
         return m && (monthNum === 0 || parseInt(m[1]) === monthNum);
       }).sort((a, b) => {
@@ -575,6 +546,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
                 supportContent: saved.content.supportContent || [],
                 resultInfo: saved.content.resultInfo || "",
                 futurePlan,
+                ...(saved.content.futurePlanResolution?{futurePlanResolution:saved.content.futurePlanResolution}:{}),
                 isVerified: saved.content.isVerified || false,
               },
               archived: saved.archived || false,
@@ -653,9 +625,18 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       }, { merge: true });
 
       const updatedRows = [...rows];
+      const previousDraft=auditBaseline.current?.scope===scope?auditBaseline.current.snapshot:null;
+      const reviewOnly=!!previousDraft?.meta&&supportDraftSignature({...planMeta,reviewNotes:undefined},rows)===supportDraftSignature({...previousDraft.meta,reviewNotes:undefined},previousDraft.rows);
+      const externalUpdates=new Map<string,string>();
+      const futureUpdates=new Map<string,string>();
 
       for (let i = 0; i < updatedRows.length; i++) {
+        if(reviewOnly)continue;
         const row = updatedRows[i];
+        const baseline=auditBaseline.current?.scope===scope?auditBaseline.current.snapshot.rows.find(previous=>previous.localKey===row.localKey&&previous.date===row.date):undefined;
+        if(row.id&&baseline&&supportDraftSignature(null,[row])===supportDraftSignature(null,[baseline]))continue;
+        const externalChanged=(row.content.externalInfo||'')!==(baseline?.content.externalInfo||'');
+        const safeExternal=!externalChanged&&row.id&&originalExternal.current.has(row.id)?originalExternal.current.get(row.id)!:row.content.externalInfo||'';
         if (isEmptyNewSupportRecord(row)) continue;
         if (!officeAttendanceDateKeys.has(supportDateKey(row.date, currentMonth) || '')) continue;
         const [yearStr] = planMeta.month.split('-');
@@ -675,9 +656,9 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
           staffId: row.staffId,
           staffName: loginStaffName || row.staffId || "", // 直下に staffName も保存
           type: row.type,
-          content: row.content,
-          externalInfo: row.content.externalInfo || "", // 直下に externalInfo も保存
-          archived: row.archived,
+          content: {...row.content,externalInfo:safeExternal},
+          externalInfo: safeExternal, // 直下に externalInfo も保存
+          ...(!row.id||!baseline||baseline.archived!==row.archived?{archived:row.archived}:{}),
           officeId: selectedOfficeId,
           updatedAt: serverTimestamp(),
         };
@@ -692,39 +673,13 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
           updatedRows[i] = { ...row, id: newDocRef.id };
         } else {
           const existingDocRef = doc(db, DAILY_COL, row.id);
-          batch.update(existingDocRef, payload);
+          batch.update(existingDocRef, supportDailyUpdate(payload,row,baseline));
         }
 
-        // B) 選択中の事業所の日次一括レポートへ保存
-        const reportDoc = {
-          results: {
-            [childId]: {
-              D: row.content.externalInfo || ""
-            }
-          },
-          updatedAt: new Date().toISOString()
-        };
+        if(row.id)externalUpdates.set(row.id,safeExternal);
+        const savedId=updatedRows[i].id;
+        if(savedId&&(!baseline||!row.id||row.content.futurePlan!==baseline.content.futurePlan))futureUpdates.set(savedId,row.content.futurePlan||'');
 
-        if (selectedOfficeId) {
-          const reportRefPref = doc(db, 'reports', `${selectedOfficeId}_${formattedDate}`);
-          batch.set(reportRefPref, reportDoc, { merge: true });
-        }
-
-        // C) 選択中事業所のツリー通信へ保存
-        const childTreeDoc = {
-          name: selectedChild?.fullName || "",
-          tree_comm_text: row.content.externalInfo || "",
-          future_plan: row.content.futurePlan || "",
-          pickupLocation: "",
-          endTime: "",
-          transportTime: "",
-          notes: "",
-          officeId: selectedOfficeId,
-          office: selectedOfficeId === 'LNrWc8f6G703aUYRZ5e2' ? 'サーチ' : selectedOfficeId === 'nWioUcWXUskreYjmSL8p' ? 'ホーム' : '',
-          updatedAt: new Date().toISOString()
-        };
-        const childTreeRefPref = doc(db, `children/${childId}/app_categories/書類管理/tree_communications`, `${selectedOfficeId}_${formattedDate}`);
-        batch.set(childTreeRefPref, childTreeDoc, { merge: true });
       }
 
       const deletions = supportRowDeletions(scope, updatedRows, pendingRowDeletions.current.get(scope), assignedSaveIds.current);
@@ -742,6 +697,8 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       }
       await batch.commit();
       invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);
+      for(const [id,text] of externalUpdates)originalExternal.current.set(id,text);
+      for(const [id,text] of futureUpdates)originalDocumentFutures.current.set(id,text);
       for (const {key} of deletions) pendingRowDeletions.current.get(scope)?.delete(key);
 
       if (activeScope.current !== scope) return;
@@ -762,6 +719,35 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
   }, [childId, currentMonth, planMeta, rows, loginStaffName, loginOfficeId, selectedChild, selectedOfficeId, officeAttendanceDateKeys, account]);
 
   const handleSave = useCallback(() => saveQueue.current.run(persistDraft), [persistDraft]);
+
+  const chooseFuturePlan = async (conflict:FuturePlanConflict,source:FuturePlanResolution['source']) => {
+    const scope=activeScope.current;
+    if(!documentAccess.writable||scope!==selectedOfficeId+'_'+childId+'_'+currentMonth)throw new Error('編集権を確認してから選択してください。');
+    const isTree=conflict.field==='treeCommunication';
+    const sourceText=(isTree?newsletters:futurePlans)[conflict.date];
+    if(sourceText?.replace(/\r\n?/g,'\n').trim()!==conflict.journalPlan)throw new Error('日誌側の内容が変わりました。再取得して確認してください。');
+    if(isTree){if(!rows.some(row=>row.date===conflict.date&&row.id&&originalExternal.current.get(row.id)?.replace(/\r\n?/g,'\n').trim()===conflict.documentPlan))throw new Error('書類側の内容が変わりました。確認し直してください。');}
+    else resolveFuturePlanConflict(rows,conflict,source);
+    const selectedText=source==='document'?conflict.documentPlan:conflict.journalPlan;
+    const next=rows.map(row=>row.date!==conflict.date?row:{...row,content:{...row.content,...(isTree?{externalInfo:selectedText}:{futurePlan:selectedText,futurePlanResolution:{source,documentPlan:selectedText,journalPlan:selectedText}})}});
+    await handleSave();
+    if(activeScope.current!==scope||lastSavedDraft.current!==scope+':'+supportDraftSignature(planMeta,rows))throw new Error('書類の保存を確認できませんでした。もう一度お試しください。');
+    const changed=next.filter((row,index)=>row!==rows[index]);
+    const records=changed.map(row=>{const id=row.id||assignedSaveIds.current.get(scope+':'+row.localKey);if(!id)throw new Error('対象の記録を保存できませんでした。');return {id,expected:(isTree?originalExternal.current:originalDocumentFutures.current).get(id)||''};});
+    const chosen=await documentAccess.track(unifyFuturePlan(conflict,source,selectedChild!,records,async tx=>{
+      if(activeScope.current!==scope)throw new Error('表示中の児童・月が変わりました。');
+      await documentAccess.verify(tx);
+    },tx=>appendDocumentAudit(tx,{officeId:selectedOfficeId,book:'implementation',childId:childId!,month:currentMonth},[{date:conflict.date,field:isTree?'ツリー通信の統一':'今後の予定の統一',action:source==='journal'?'業務管理日誌の内容に統一':'書類アプリの内容に統一'}])));
+    invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);
+    deferredTree.current.clear();
+    if(activeScope.current!==scope)return;
+    const savedRows=next.map(row=>({...row,id:row.id||assignedSaveIds.current.get(scope+':'+row.localKey)}));
+    for(const row of savedRows)if(row.id&&changed.some(item=>item.localKey===row.localKey))(isTree?originalExternal.current:originalDocumentFutures.current).set(row.id,chosen);
+    sourceReports.current.records=sourceReports.current.records.map(record=>{if(!record.id.endsWith(treeRequestDates(currentMonth,[conflict.date])[0]))return record;const result=record.data.results?.[childId!];return result?{...record,data:{...record.data,results:{...record.data.results,[childId!]:{...result,...(isTree?{D:chosen}:{futurePlan:chosen,future_plan:chosen})}}}}:record;});
+    auditBaseline.current={scope,snapshot:{meta:planMeta,rows:savedRows}};lastSavedDraft.current=scope+':'+supportDraftSignature(planMeta,savedRows);
+    if(isTree)setNewsletters(previous=>({...previous,[conflict.date]:chosen}));else setFuturePlans(previous=>({...previous,[conflict.date]:chosen}));
+    setRows(savedRows);
+  };
 
   const latestSave=React.useRef(handleSave);latestSave.current=handleSave;
   useEffect(()=>{if(documentAccess.writable)void latestSave.current().catch(()=>{});},[documentAccess.writable]);
@@ -786,46 +772,28 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
 
 
 
-  const handleSyncFromNewsletter = (rowIdx: number, rowDate: string) => {
-    if (!rowDate) {
-      alert('日付を入力してください（例: 4月1日）');
-      return;
-    }
-    const content = newsletters[rowDate];
-    const plan = futurePlans[rowDate];
-    if (content || plan) {
-      if (content) {
-        updateRowContent(rowIdx, 'externalInfo', content);
-      }
-      if (plan) {
-        updateRowContent(rowIdx, 'futurePlan', plan);
-      }
-    } else {
-      alert(`「${rowDate}」のツリー通信および今後の予定が見つかりませんでした。`);
-    }
-  };
+  // 参照情報の再取得だけを行い、書類・業務日誌へ自動反映しない。
+  const handleSyncFromNewsletter = async (_idx:number,date:string) => {try{await readTreeSources(treeRequestDates(currentMonth,[date]));}catch{}};
+  const syncAllDates = async () => {try{await readTreeSources();}catch{}};
 
-  // ---- 全行の日付をツリー通信のキー（日付文字列）で同期 ----
-  const syncAllDates = () => {
-    const newsletterDates = Object.keys(newsletters).sort((a, b) => {
-      const parse = (s: string) => {
-        const m = s.match(/(\d+)月(\d+)日/);
-        return m ? parseInt(m[1]) * 100 + parseInt(m[2]) : 0;
-      };
-      return parse(a) - parse(b);
-    });
-    if (newsletterDates.length === 0) {
-      alert('ツリー通信のデータが見つかりません。先にデータを取得してください。');
-      return;
-    }
-    setRows(previous=>syncSupportRowsByDate(previous,currentMonth,newsletters,futurePlans));
-    setEditingDateKey(null);
+  const readTreeSources=async(dates?:string[])=>{
+    const scope=selectedOfficeId+'_'+childId+'_'+currentMonth;if(!childId||!selectedChild||sourceReports.current.scope!==scope)throw new Error('書類の読み込み完了後に操作してください。');
+    setTreeLoading(true);setTreeError('');
+    try{const requested=dates||treeRequestDates(currentMonth,officeAttendanceDateKeys);const records=await deferredTree.current.load(childId,selectedOfficeId,currentMonth,requested);if(activeScope.current!==scope)throw new Error('表示する児童または月が変わりました。');
+      const texts=collectOfficeTreeTexts(sourceReports.current.records,records,selectedChild,selectedOfficeId,currentMonth,officeAttendanceDateKeys);
+      const futures=collectOfficeFuturePlans(sourceReports.current.records,records,selectedChild,selectedOfficeId,currentMonth,officeAttendanceDateKeys);
+      const readTexts={...newsletters,...Object.fromEntries(requested.map(date=>[supportDateKey(date,currentMonth)!, ''])),...texts};
+      setNewsletters(readTexts);setFuturePlans(previous=>({...previous,...futures}));return {texts:readTexts,futures,records};
+    }catch(error){if(activeScope.current===scope)setTreeError(error instanceof Error?error.message:'ツリー通信を取得できませんでした。');throw error;}finally{if(activeScope.current===scope)setTreeLoading(false);}
   };
-
+  const readRowNewsletter=async(row:DailyReport)=>{if(row.archived)throw new Error('採用日を選択してからコピーしてください。');const result=await readTreeSources(treeRequestDates(currentMonth,[row.date]));return result.texts[row.date]??'';};
+  const toggleNewsletter=async()=>{if(!isNewsletterCollapsed){setIsNewsletterCollapsed(true);return;}try{await readTreeSources();setIsNewsletterCollapsed(false);}catch{}};
   // ---- 選択した（または全ての）ツリー通信を日付別でコピー ----
-  const getTreeCommunicationsText = () => {
+  const getTreeCommunicationsText = async () => {
+    const scope=activeScope.current;const source=await readTreeSources(treeRequestDates(currentMonth,rows.filter(row=>!row.archived&&officeAttendanceDateKeys.has(row.date)).map(row=>row.date)));
+    if(activeScope.current!==scope)throw new Error('表示する児童または月が変わりました。');
     const [year, month] = currentMonth.split('-');
-    const copied=adoptedTreeCommunications(currentMonth,rows,newsletters,officeAttendanceDateKeys);
+    const copied=adoptedTreeCommunications(currentMonth,rows.map(row=>({...row,content:{...row.content,externalInfo:source.texts[row.date]??''}})),source.texts,officeAttendanceDateKeys);
     const count=copied.length;
     const copyText='【対象月】'+year+'年'+parseInt(month,10)+'月\n\n'+supportGoalContext(getTargetGoalsText())+'\n\n【採用日のツリー通信】\n'+copied.map(item=>'■ '+item.date+'\n'+item.text+'\n').join('\n');
 
@@ -901,48 +869,28 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
     setRows(prev => {
       const current=prev.find(row=>row.localKey===target.localKey);if(!current)return prev;
       const toggled = current.archived;
-      const updated = prev.map(r => r.localKey===target.localKey ? { ...r, archived: !toggled } : r);
+      const updated = prev.map(r => r.date===current.date ? { ...r, archived: !toggled } : r);
       const active = updated.filter(r => !r.archived);
       const archived = updated.filter(r => r.archived);
       return [...active, ...archived];
     });
   };
 
-  const updateRowDate = (idx: number, part: 'month' | 'day', val: string) => {
-    const target=rows[idx];if(!target?.localKey)return;
-    setRows(prev => {
-      const row = prev.find(item=>item.localKey===target.localKey);if(!row)return prev;
-      const currentMonth = row.date.match(/(\d+)月/)?.[1] ?? '';
-      const currentDay = row.date.match(/(\d+)日/)?.[1] ?? '';
-      const newDate = part === 'month'
-        ? `${val}月${currentDay ? currentDay + '日' : ''}`
-        : `${currentMonth ? currentMonth + '月' : ''}${val}日`;
-        
-      if (planMeta?.excludedDates?.includes(newDate)) {
-        setPlanMeta(prev => prev ? {
-          ...prev,
-          excludedDates: prev.excludedDates?.filter(d => d !== newDate)
-        } : prev);
-      }
-        
-      const content = newsletters[newDate] || '';
-      const plan = futurePlans[newDate] || '';
-
-      return prev.map(r => r.localKey===target.localKey ? { 
-        ...r, 
-        date: newDate,
-        content: {
-          ...r.content,
-          externalInfo: content || r.content.externalInfo,
-          futurePlan: plan || r.content.futurePlan
-        }
-      } : r);
-    });
+  const updateRowDate = (idx:number,newDate:string):boolean => {
+    const target=rows[idx];if(!target?.localKey)return false;
+    const moved=moveSupportRowDate(rows,target,newDate,currentMonth,officeAttendanceDateKeys,newsletters,futurePlans);
+    if(moved.error){alert(moved.error);return false;}
+    if(moved.rows===rows)return true;
+    if(target.content.futurePlan?.trim()&&!window.confirm('日付を変更すると、ツリー通信と今後の予定は変更先の日の内容に切り替わります。変更しますか？'))return false;
+    setRows(moved.rows);
+    const committedDate=moved.rows.find(row=>row.localKey===target.localKey)?.date;
+    setPlanMeta(previous=>previous?{...previous,excludedDates:previous.excludedDates?.filter(date=>date!==committedDate)}:previous);
+    return true;
   };
 
   const updateRowContent = (idx: number, field: keyof DailyReport['content'], value: any) => {
     const target=rows[idx],scope=selectedOfficeId+'_'+childId+'_'+currentMonth;
-    if(!target?.localKey||activeScope.current!==scope)return;
+    if(field==='externalInfo'||!target?.localKey||activeScope.current!==scope)return;
     setRows(previous=>updateSupportRowContent(previous,target,field,value));
   };
 
@@ -1166,7 +1114,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
         }
       }
 
-      await performUndo(actionToUndo);
+      await performUndo(actionToUndo,writeBatch);
       setUndoStack(prev => prev.slice(0, -1));
       setRedoStack(prev => [...prev, actionToUndo]);
       setRecentlyImportedDates(new Set()); // アンドゥ時はハイライトをクリア
@@ -1214,7 +1162,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
         }
       }
 
-      await performRedo(actionToRedo);
+      await performRedo(actionToRedo,writeBatch);
       setRedoStack(prev => prev.slice(0, -1));
       setUndoStack(prev => [...prev, actionToRedo]);
 
@@ -1333,6 +1281,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
 
 
   return (
+    <DocumentReviewProvider key={selectedOfficeId+'_'+childId+'_'+currentMonth} notes={planMeta.reviewNotes} canReview={account.taskRole==='manager'&&documentAccess.writable} beforeReview={async()=>{const scope=activeScope.current;await handleSave();if(activeScope.current!==scope||lastSavedDraft.current!==scope+':'+latestDraft.current.signature)throw new Error('入力内容を保存してから添削してください。');}} onChange={notes=>{if(account.taskRole!=='manager'||!documentAccess.writable)return;setPlanMeta(previous=>previous?{...previous,reviewNotes:notes}:previous);}}>
     <div id="support-impl-print" className="max-w-[1400px] mx-auto flex flex-col gap-8 print:gap-4 pb-20 print:pb-0 animate-fade-in">
       {rows.some(row => needsNewsletterReview(row, newsletters)) && <details className="order-first rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 print:hidden">
         <summary className="cursor-pointer font-semibold">ツリー通信がない保存済み記録を確認（{rows.filter(row => needsNewsletterReview(row, newsletters)).length}件）</summary>
@@ -1422,6 +1371,10 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       />}
 
 
+      <FuturePlanConflictNotice onRefresh={async()=>{const signature=activeScope.current+':'+supportDraftSignature(planMeta,rows);await handleSave();if(lastSavedDraft.current!==signature)throw new Error('入力内容の保存を確認できませんでした。');await fetchData();invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);deferredTree.current.clear();await readTreeSources();}} onResolve={chooseFuturePlan} writable={documentAccess.writable} scope={selectedOfficeId+':'+currentMonth+':'+childId} ready={!isLoading&&loadedScope.current===activeScope.current} conflicts={[...futurePlanConflicts(futurePlanComparisonRows(rows,auditBaseline.current?.snapshot.rows||[],originalDocumentFutures.current),futurePlans,{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth}),...treeCommunicationConflicts(rows.map(row=>({date:row.date,content:{externalInfo:row.id?originalExternal.current.get(row.id)||'':''}})),newsletters,{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth})]}/>
+      <TreeDateCheck scope={selectedOfficeId+':'+childId+':'+currentMonth} onCheck={async()=>{const fresh=await readTreeSources();return checkTreeDates(rows,fresh.texts,sourceReports.current.records,fresh.records,{childId:childId!,officeId:selectedOfficeId,month:currentMonth,child:selectedChild});}}/>
+      <DocumentReviewToolbar/>
+      <div className="print:hidden"><button type="button" disabled={treeLoading||isLoading} onClick={()=>void toggleNewsletter()} aria-expanded={!isNewsletterCollapsed} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 disabled:opacity-50">{treeLoading?'ツリー通信を取得中…':isNewsletterCollapsed?'ツリー通信を展開':'ツリー通信を折りたたむ'}</button>{treeError&&<p role="alert" className="mt-2 text-sm text-rose-600">{treeError}</p>}</div>
       <div className="glass-panel p-10 print:p-4 bg-white/95">
         {/* ===== 支援目標（個別支援計画書またはExcelインポートから共有） ===== */}
         {(() => {
@@ -1639,17 +1592,17 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
                     {Object.keys(newsletters).length > 0 && (
                       <button
                         onClick={syncAllDates}
-                        title="日付をツリー通信と同期"
-                        className="flex items-center gap-1 text-[10px] text-primary/80 bg-primary/10 hover:bg-primary/20 rounded px-1.5 py-0.5 transition-colors print:hidden"
+                        title="業務管理日誌の参照情報を再取得"
+                        className="flex min-h-10 items-center gap-1 text-xs text-primary bg-primary/10 hover:bg-primary/20 rounded-xl px-2 transition-colors print:hidden"
                       >
-                        <RefreshCw size={9} /> 日付同期
+                        <RefreshCw size={14} /> 再取得
                       </button>
                     )}
                   </div>
                 </div>
                 <div className={`p-2 md:p-4 bg-primary border-r border-slate-600 print:hidden transition-all duration-300 relative group md:table-cell font-bold text-center align-middle ${isNewsletterCollapsed ? 'w-[50px] min-w-[50px]' : 'w-[25%] min-w-[180px] md:min-w-[240px]'}`}>
                   <div className="flex items-center justify-center gap-2">
-                    {!isNewsletterCollapsed && <span>ツリー通信</span>}
+                    <button type="button" disabled={treeLoading} onClick={()=>void toggleNewsletter()} aria-expanded={!isNewsletterCollapsed} aria-label={isNewsletterCollapsed?'ツリー通信を展開':'ツリー通信を折りたたむ'} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl px-2 text-sm hover:bg-white/10 disabled:opacity-50"><span aria-hidden="true">{isNewsletterCollapsed?'▶':'◀'}</span>{!isNewsletterCollapsed&&'ツリー通信'}</button>
 
                   </div>
                 </div>
@@ -1681,6 +1634,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
                   onDeleteRow={idx=>setDeleteTarget({scope:selectedOfficeId+'_'+childId+'_'+currentMonth,row:rows[idx]})}
                   archiveRow={archiveRow}
                   newsletters={newsletters}
+                  onGetNewsletter={readRowNewsletter}
                   onSingleAiConvert={handleSingleAiConvert}
                   isRecentlyImported={recentlyImportedDates.has(row.date)}
                 />
@@ -1982,6 +1936,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
         </div>
       )}
     </div>
+    </DocumentReviewProvider>
   );
 };
 

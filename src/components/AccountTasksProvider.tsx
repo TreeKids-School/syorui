@@ -1,3 +1,4 @@
+import type {FuturePlanConflict} from '../lib/futurePlanConflicts';
 import {createContext,useCallback,useContext,useEffect,useMemo,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import {collection,doc,getDocFromServer,getDocsFromServer,setDoc} from 'firebase/firestore';
@@ -16,9 +17,20 @@ import {SettingsGroup,settingsRowClass} from './SettingsGroup';
 import {DropdownSelect} from './ui/DropdownSelect';
 import {Settings,X} from 'lucide-react';
 
-type TasksContext={tasks:AccountTask[];notifications:AccountTask[];loading:boolean;error:string;role:'manager'|'staff'|'unknown';refresh:()=>void;openSettings:()=>void;openTaskSettings:()=>void};
-export const AccountTasksContext=createContext<TasksContext>({tasks:[],notifications:[],loading:false,error:'',role:'unknown',refresh:()=>{},openSettings:()=>{},openTaskSettings:()=>{}});
+type TasksContext={futureConflicts:FuturePlanConflict[];publishFutureConflicts:(scope:string,conflicts:FuturePlanConflict[])=>void;tasks:AccountTask[];notifications:AccountTask[];loading:boolean;error:string;role:'manager'|'staff'|'unknown';refresh:()=>void;openSettings:()=>void;openTaskSettings:()=>void};
+export const AccountTasksContext=createContext<TasksContext>({futureConflicts:[],publishFutureConflicts:()=>{},tasks:[],notifications:[],loading:false,error:'',role:'unknown',refresh:()=>{},openSettings:()=>{},openTaskSettings:()=>{}});
 export function AccountTasksProvider({uid,officeId,childrenData,plans,enabled,refreshPlans,children}:{uid:string;officeId:string;childrenData:{id?:string;fullName:string;archived?:boolean}[];plans:TaskPlan[];enabled:boolean;refreshPlans:()=>void;children:ReactNode}){
+  const [conflictState,setConflictState]=useState<{uid:string;buckets:Record<string,FuturePlanConflict[]>}>({uid,buckets:{}});
+  const publishFutureConflicts=useCallback((scope:string,conflicts:FuturePlanConflict[])=>{
+    setConflictState(state=>{
+      const previous=state.uid===uid?state.buckets:{};
+      const [office,month,child]=scope.split(':');
+      const next=Object.fromEntries(Object.entries(previous).filter(([key])=>child==='all'?!key.startsWith(office+':'+month+':'):key!==scope));
+      for(const conflict of conflicts){const key=conflict.officeId+':'+conflict.month+':'+conflict.childId;(next[key] ||= []).push(conflict);}
+      return state.uid===uid&&JSON.stringify(next)===JSON.stringify(previous)?state:{uid,buckets:next};
+    });
+  },[uid]);
+  const futureConflicts=conflictState.uid===uid?Object.values(conflictState.buckets).flat().filter(item=>item.officeId===officeId):[];
   const account=useContext(StaffAccountContext),[today,setToday]=useState(japanDateKey),month=today.slice(0,7);
   const [staffError,setStaffError]=useState(''),[staffRetry,setStaffRetry]=useState(0),[settingsRetry,setSettingsRetry]=useState(0);
   const [taskSettings,setTaskSettings]=useState(DEFAULT_TASK_DISPLAY_SETTINGS),[taskDraft,setTaskDraft]=useState(DEFAULT_TASK_DISPLAY_SETTINGS),[settingsMode,setSettingsMode]=useState<'notifications'|'tasks'>('notifications');
@@ -44,7 +56,7 @@ export function AccountTasksProvider({uid,officeId,childrenData,plans,enabled,re
   const tasks=useMemo(()=>visibleAccountTasks(allTasks,today,taskSettings),[allTasks,today,taskSettings]);
   useEffect(()=>{if(settingsOpen&&settingsReady){setDraft(settings);setTaskDraft(taskSettings);}},[settingsOpen,settingsReady,settings,taskSettings]);
   const refresh=useCallback(()=>{if(staffError)setStaffRetry(value=>value+1);if(settingsError&&!settingsReady)setSettingsRetry(value=>value+1);if(Date.now()-lastRead.current>=60_000&&!loading){setReload(value=>value+1);refreshPlans();}},[loading,refreshPlans,staffError,settingsError,settingsReady]);
-  return <AccountTasksContext.Provider value={{tasks,notifications,loading:!error&&!staffError&&(loading||data.scope!==scope||staff.scope!==uid+':'+officeId),error:error||staffError||settingsError,role,refresh,openSettings:()=>{setSettingsMode('notifications');setDraft(settings);setSettingsOpen(true);},openTaskSettings:()=>{setSettingsMode('tasks');setTaskDraft(taskSettings);setSettingsOpen(true);}}}>
+  return <AccountTasksContext.Provider value={{futureConflicts,publishFutureConflicts,tasks,notifications,loading:!error&&!staffError&&(loading||data.scope!==scope||staff.scope!==uid+':'+officeId),error:error||staffError||settingsError,role,refresh,openSettings:()=>{setSettingsMode('notifications');setDraft(settings);setSettingsOpen(true);},openTaskSettings:()=>{setSettingsMode('tasks');setTaskDraft(taskSettings);setSettingsOpen(true);}}}>
     {children}
     {settingsOpen&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4 print:hidden"><form role="dialog" aria-modal="true" aria-labelledby="notification-settings-title" className="w-full max-w-lg space-y-5 rounded-2xl bg-slate-50 p-6 shadow-xl" onSubmit={async event=>{event.preventDefault();if(!settingsReady||saving||auth.currentUser?.uid!==uid)return;setSaving(true);setSettingsError('');try{if(settingsMode==='tasks'){const value=taskDisplaySettings(taskDraft),next=role==='manager'?value:{...taskSettings,implementation:value.implementation};await setDoc(doc(db,'staff',uid,'app_preferences','document_management'),{taskSettings:next},{merge:true});setTaskSettings(next);}else{const value=notificationSettings(draft);await setDoc(doc(db,'staff',uid,'app_preferences','document_management'),{notificationSettings:role==='manager'?value:{implementationDays:value.implementationDays,professionalMonths:settings.professionalMonths}},{merge:true});setSettings(role==='manager'?value:{...settings,implementationDays:value.implementationDays});}setSettingsOpen(false);}catch(error){setSettingsError(describeReadError(error));}finally{setSaving(false);}}}>
       <header className="flex items-center justify-between"><h2 id="notification-settings-title" className="flex items-center gap-2 font-bold"><Settings size={18}/>{settingsMode==='tasks'?'タスク設定':'通知設定'}</h2><button type="button" aria-label={settingsMode==='tasks'?'タスク設定を閉じる':'通知設定を閉じる'} onClick={()=>setSettingsOpen(false)} className="min-h-10 min-w-10 rounded-xl hover:bg-slate-200"><X size={18} className="mx-auto"/></button></header>

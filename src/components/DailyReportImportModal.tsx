@@ -1316,42 +1316,7 @@ export const DailyReportImportModal: React.FC<DailyReportImportModalProps> = ({
             });
           }
 
-          // tree_communications への反映（ツリー通信本文は消去せず、今後の予定をくっつける）
-          const childTreeDoc: any = {
-            name: group.childName,
-            future_plan: finalFuture,
-            pickupLocation: '',
-            endTime: '',
-            transportTime: '',
-            notes: '',
-            officeId: effectiveOfficeId,
-            office: effectiveOfficeName,
-            updatedAt: new Date().toISOString()
-          };
-          // 既存のツリー通信テキストがある場合のみ反映。空文字で上書きは絶対にしない！
-          if (finalExternalInfo) {
-            childTreeDoc.tree_comm_text = finalExternalInfo;
-          }
-
-          if (effectiveOfficeId) {
-            const childTreeRefPref = doc(db, `children/${group.childId}/app_categories/書類管理/tree_communications`, `${effectiveOfficeId}_${rec.formattedDate}`);
-            await addBatchOp((b) => b.set(childTreeRefPref, childTreeDoc, { merge: true }));
-          }
-
-          historyAction.before.treeComms.push({
-            childId: group.childId,
-            dateKey: rec.formattedDate,
-            prefDocId: effectiveOfficeId ? `${effectiveOfficeId}_${rec.formattedDate}` : rec.formattedDate,
-            hadExisting: !!(rec.existingFuturePlan && rec.existingFuturePlan.trim()),
-            futurePlan: rec.existingFuturePlan || ''
-          });
-          historyAction.after.treeComms.push({
-            childId: group.childId,
-            dateKey: rec.formattedDate,
-            prefDocId: effectiveOfficeId ? `${effectiveOfficeId}_${rec.formattedDate}` : rec.formattedDate,
-            payload: childTreeDoc
-          });
-
+          // 業務管理日誌の参照元には保存しない。
           processedCount++;
           setSaveProgress({ current: processedCount, total: totalSelected });
         }

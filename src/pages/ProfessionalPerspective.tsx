@@ -1,3 +1,5 @@
+import {DocumentReviewProvider,DocumentReviewToolbar,ReviewTextArea} from '../components/DocumentReview';
+import {StaffAccountContext} from '../components/StaffAccountBadge';
 import {professionalEditorRecord,professionalBlankPeriodKey} from '../lib/professionalEditorRecord';
 import {useDocumentAccess} from '../components/DocumentAccessBoundary';
 import {createPortal} from 'react-dom';
@@ -181,10 +183,11 @@ const FiveAreaCheckboxes: React.FC<{
 // ---- 編集可能セル ----
 const EditCell: React.FC<{
   value: string;
+  reviewField: string;
   onChange: (v: string) => void;
   className?: string;
   rows?: number;
-}> = ({ value, onChange, className = '', rows = 3 }) => {
+}> = ({ value, reviewField, onChange, className = '', rows = 3 }) => {
   const handleWheel = (e: React.WheelEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
     if (el.scrollHeight <= el.clientHeight) {
@@ -196,7 +199,7 @@ const EditCell: React.FC<{
   };
 
   return (
-    <textarea
+    <ReviewTextArea reviewField={reviewField}
       rows={rows}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -214,6 +217,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   const { childId } = useParams<{ childId: string }>();
   const navigate = useNavigate();
   const documentAccess=useDocumentAccess();
+  const reviewAccount=React.useContext(StaffAccountContext);
   const writeBatch=documentAccess.writeBatch;
   const [logParams]=useSearchParams();
   const logMonth=/^\d{4}-(0[1-9]|1[0-2])$/.test(logParams.get('logMonth')||'')?logParams.get('logMonth')!:'';
@@ -715,6 +719,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
             {close=><><button type="button" className={menuActionClass} onClick={()=>{close();setManagerSettingsOpen(true);}}><DocumentIcon type="professional"/>管理責任者氏名の設定</button>{mobileActions.filter(action=>!['保存する','印刷'].includes(action.label)).map(action=><button type="button" key={action.label} className={menuActionClass+(showArchived&&action.label==='アーカイブ表示中'?' bg-amber-100 text-amber-900':'')} disabled={action.disabled||isSaving} onClick={()=>{close();action.onClick();}}>{action.icon}{action.label}</button>)}</>}
           </DropdownPanel>);
   return (
+    <DocumentReviewProvider key={scope} notes={activeTab==='hours'?hoursPlan?.reviewNotes:plan?.reviewNotes} canReview={reviewAccount.taskRole==='manager'&&documentAccess.writable&&!showArchived} beforeReview={()=>autoSaver.current!.flushAll().then(()=>{})} onChange={notes=>{if(reviewAccount.taskRole!=='manager'||!documentAccess.writable||showArchived)return;if(activeTab==='hours')setHoursPlan(previous=>previous?{...previous,reviewNotes:notes}:previous);else setPlan(previous=>previous?{...previous,reviewNotes:notes}:previous);}}>
     <div id="prof-plan-print" className="max-w-6xl mx-auto flex flex-col gap-6 pb-24 animate-fade-in">
       {showArchived&&<div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-3 text-sm font-semibold text-amber-900 print:hidden"><span className="flex items-center gap-2"><Archive size={18}/>アーカイブ表示中</span><button type="button" onClick={()=>setShowArchived(false)} className="min-h-10 rounded-xl border border-amber-300 bg-white px-3 text-sm">通常表示に戻る</button></div>}
       {documentActionError&&<p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700 print:hidden">{documentActionError}</p>}
@@ -755,6 +760,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
         </div>
       </div>
 
+      {isPeriodStatusMatch&&<DocumentReviewToolbar/>}
       {/* ======== 書類本体：個別支援計画書（本案 / 案） ======== */}
       {activeTab !== 'hours' && plan && isPeriodStatusMatch && (
         <div className="bg-white border border-slate-300 shadow-sm p-6 print:shadow-none print:border-0 print:p-0" style={{ fontFamily: "'Noto Sans JP', sans-serif" }}>
@@ -799,7 +805,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                   利用児及び家族の<br />生活に対する意向
                 </td>
                 <td style={{ border: '1.5px solid #374151' }} colSpan={3} className="p-1">
-                  <textarea
+                  <ReviewTextArea reviewField="familyIntention"
                     rows={3}
                     className="w-full resize-none outline-none bg-transparent text-sm leading-relaxed p-1"
                     style={{ touchAction: 'pan-y' }}
@@ -822,7 +828,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                   総合的な支援の方針
                 </td>
                 <td style={{ border: '1.5px solid #374151' }} colSpan={3} className="p-1">
-                  <textarea
+                  <ReviewTextArea reviewField="overallPolicy"
                     rows={3}
                     className="w-full resize-none outline-none bg-transparent text-sm leading-relaxed p-1"
                     style={{ touchAction: 'pan-y' }}
@@ -845,7 +851,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                   長期目標<br /><span className="text-[11px]">（内容・期間等）</span>
                 </td>
                 <td style={{ border: '1.5px solid #374151', width: '54%' }} className="p-1">
-                  <textarea
+                  <ReviewTextArea reviewField="longTermGoal"
                     rows={2}
                     className="w-full resize-none outline-none bg-transparent text-sm leading-relaxed p-1"
                     style={{ touchAction: 'pan-y' }}
@@ -862,7 +868,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                   支援の標準的な提供時間等<br /><span className="text-[10px]">（曜日・頻度・時間）</span>
                 </td>
                 <td style={{ border: '1.5px solid #374151', width: '14%' }} rowSpan={2} className="p-1">
-                  <textarea
+                  <ReviewTextArea reviewField="serviceHours"
                     rows={4}
                     className="w-full h-full resize-none outline-none bg-transparent text-sm leading-relaxed p-1"
                     style={{ touchAction: 'pan-y' }}
@@ -880,7 +886,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                   短期目標<br /><span className="text-[11px]">（内容・期間等）</span>
                 </td>
                 <td style={{ border: '1.5px solid #374151' }} className="p-1">
-                  <textarea
+                  <ReviewTextArea reviewField="shortTermGoal"
                     rows={2}
                     className="w-full resize-none outline-none bg-transparent text-sm leading-relaxed p-1"
                     style={{ touchAction: 'pan-y' }}
@@ -943,8 +949,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
 
                       {/* 支援目標 */}
                       <td style={{ border: '1.5px solid #374151' }} className="p-1">
-                        <EditCell
-                          value={row.supportGoal}
+                        <EditCell reviewField={'supportRows:'+row.id+':supportGoal'} value={row.supportGoal}
                           onChange={(v) => updateRow(row.id, { supportGoal: v })}
                         />
                       </td>
@@ -952,8 +957,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                       {/* 支援内容 */}
                       <td style={{ border: '1.5px solid #374151' }} className="p-1">
                         <div className="flex gap-2">
-                          <EditCell
-                            value={row.supportContent}
+                          <EditCell reviewField={'supportRows:'+row.id+':supportContent'} value={row.supportContent}
                             onChange={(v) => updateRow(row.id, { supportContent: v })}
                             className="flex-1"
                           />
@@ -980,7 +984,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
 
                       {/* 担当者・提供機関 */}
                       <td style={{ border: '1.5px solid #374151' }} className="p-1 text-center align-middle">
-                        <textarea
+                        <ReviewTextArea reviewField={'supportRows:'+row.id+':provider'}
                           rows={2}
                           className="w-full resize-none outline-none bg-transparent text-[12px] text-center"
                           style={{ touchAction: 'pan-y' }}
@@ -992,8 +996,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
 
                       {/* 留意事項 */}
                       <td style={{ border: '1.5px solid #374151' }} className="p-1">
-                        <EditCell
-                          value={row.notes}
+                        <EditCell reviewField={'supportRows:'+row.id+':notes'} value={row.notes}
                           onChange={(v) => updateRow(row.id, { notes: v })}
                         />
                       </td>
@@ -1045,7 +1048,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                   確認事項
                 </td>
                 <td style={{ border: '1.5px solid #374151' }} className="p-1">
-                  <textarea
+                  <ReviewTextArea reviewField="confirmation"
                     rows={2}
                     className="w-full resize-none outline-none bg-transparent text-[12px] leading-relaxed p-1"
                     style={{ touchAction: 'pan-y' }}
@@ -1315,7 +1318,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                     延長を必要とする理由
                   </td>
                   <td style={{ border: '1.5px solid #374151' }} className="p-2" colSpan={8}>
-                    <textarea
+                    <ReviewTextArea reviewField="hours.extReason"
                       rows={3}
                       className="w-full resize-none outline-none bg-transparent text-xs leading-relaxed p-1"
                       style={{ touchAction: 'pan-y' }}
@@ -1333,7 +1336,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                     特記事項
                   </td>
                   <td style={{ border: '1.5px solid #374151' }} className="p-2" colSpan={8}>
-                    <textarea
+                    <ReviewTextArea reviewField="hours.notes"
                       rows={3}
                       className="w-full resize-none outline-none bg-transparent text-xs leading-relaxed p-1"
                       style={{ touchAction: 'pan-y' }}
@@ -1371,5 +1374,6 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
       {printDocuments && <SupportImplementationPrintSettings professionalDocuments={printDocuments} onClose={()=>setPrintDocuments(null)} />}
 
     </div>
+    </DocumentReviewProvider>
   );
 };

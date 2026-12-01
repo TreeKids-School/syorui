@@ -22,6 +22,21 @@ const check = (items, staff, buckets) => {
   return Math.max(...totals) - Math.min(...totals);
 };
 for (const adjacent of [false, true]) {
+  const items = Array.from({length: 12}, (_, index) => ({id: `history-${index}`, days: index % 3 + 1}));
+  const staff = ['A', 'B', 'C', 'D'];
+  const history = [0, 1, 2].map(age => Object.fromEntries(items.map((item, index) => [item.id, staff[(index + age) % staff.length]])));
+  const result = distribute(items, staff, adjacent, history);
+  const assigned = assignmentOf(result);
+  assert.ok(check(items, staff, result) <= 2);
+  assert.ok(items.every(item => history.every(month => month[item.id] !== assigned[item.id])));
+  // 全員が過去に担当済みなら、直近よりも3か月前の担当を優先する。
+  const one = [{id: 'only', days: 1}];
+  assert.equal(assignmentOf(distribute(one, ['A', 'B', 'C'], adjacent, [{only: 'A'}, {only: 'B'}, {only: 'C'}])).only, 'C');
+  // 前月が未登録でも2・3か月前を参照し、4か月前は対象外。
+  assert.equal(assignmentOf(distribute(one, staff, adjacent, [{}, {only: 'A'}, {only: 'B'}, {only: 'C'}])).only, 'C');
+  console.log(`PASS: 過去3か月の重複回避・日数配分・最近の担当回避・欠損月・参照期間、近接まとめ=${adjacent}`);
+}
+for (const adjacent of [false, true]) {
   const items = Array.from({length: 12}, (_, index) => ({id: `child-${index}`, days: (index % 3) + 1}));
   const staff = ['A', 'B', 'C'];
   const first = distribute(items, staff, adjacent);

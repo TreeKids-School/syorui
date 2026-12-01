@@ -1,3 +1,4 @@
+import type {TableReadMeter} from './tableReadUsage';
 import {measureRead,markReadReuse} from './readDiagnostics';
 import {collection, documentId, getDocsFromServer, query, where, type QueryDocumentSnapshot, type DocumentData} from 'firebase/firestore';
 import {auth, db} from './firebase';
@@ -14,7 +15,7 @@ export function invalidateMonthlyTreeCommunications(officeId:string,month:string
 }
 
 /** サブコレクション全期間ではなく、対象月の旧形式と事業所付きIDだけ取得する。 */
-export function getMonthlyTreeCommunications(childId: string, officeId: string, month: string, dates?: string[]) {
+export function getMonthlyTreeCommunications(childId: string, officeId: string, month: string, dates?: string[], meter?:TableReadMeter) {
   if (!childId || !officeId || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('児童・事業所・対象月を指定してください。');
   const selectedDates = dates === undefined ? undefined : [...new Set(dates)].sort();
   if (selectedDates?.some(date => !date.startsWith(`${month}-`) || !/^\d{4}-\d{2}-(0[1-9]|[12]\d|3[01])$/.test(date))) {
@@ -22,7 +23,7 @@ export function getMonthlyTreeCommunications(childId: string, officeId: string, 
   }
   const key = `${auth.currentUser?.uid || ''}:${childId}:${officeId}:${month}:${selectedDates?.join(',') ?? 'all'}`;
   for(const [cachedKey,entry] of cached)if(entry.expires<=Date.now())cached.delete(cachedKey);
-  const hit=cached.get(key);if(hit&&hit.expires>Date.now()){markReadReuse('ツリー通信');return Promise.resolve(hit.value);}
+  const hit=cached.get(key);if(hit&&hit.expires>Date.now()){markReadReuse('ツリー通信');meter?.reuse('ツリー通信',hit.value.docs.length);return Promise.resolve(hit.value);}
   if (!pending.has(key)) {
     const startedGeneration=generation;
     const ref = collection(db, 'children', childId, 'app_categories', '書類管理', 'tree_communications');
@@ -33,7 +34,7 @@ export function getMonthlyTreeCommunications(childId: string, officeId: string, 
         where(documentId(), '>=', `${prefix}${month}-01`), where(documentId(), '<=', `${prefix}${month}-31`)))
       : Array.from({length: Math.ceil(ids.length / 30)}, (_, index) => query(ref,
         where(documentId(), 'in', ids.slice(index * 30, (index + 1) * 30))));
-    const request = Promise.all(requests.map(request => measureRead('ツリー通信',getDocsFromServer(request))))
+    const request = Promise.all(requests.map(request => {const result=measureRead('ツリー通信',getDocsFromServer(request));return meter?meter.measure('ツリー通信',result):result;}))
       .then(snapshots => {
         const docs = [...new Map(snapshots.flatMap(snapshot => snapshot.docs).map(doc => [doc.id, doc])).values()];
         const value={docs, empty:docs.length===0,forEach:(callback:(doc:QueryDocumentSnapshot<DocumentData>)=>void)=>docs.forEach(callback)};
@@ -43,5 +44,6 @@ export function getMonthlyTreeCommunications(childId: string, officeId: string, 
     pending.set(key, request);
     const finish=()=>{if(pending.get(key)===request)pending.delete(key);};void request.then(finish,finish);
   }
+  else meter?.reuse('ツリー通信（取得中の共有）');
   return pending.get(key)!;
 }

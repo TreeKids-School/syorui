@@ -1,4 +1,5 @@
 export type StaffWorkItem = { id: string; days: number };
+export type StaffAssignmentHistory = Record<string,string>;
 
 export function applyStaffDistribution(current: Record<string, string>, buckets: Record<string, {childIds: string[]}>, childrenWithoutWriting: string[]) {
   const next = {...current};
@@ -8,22 +9,25 @@ export function applyStaffDistribution(current: Record<string, string>, buckets:
 }
 
 /** 児童は分割せず、日数の差を優先して割り振る。2日以内なら列のまとまりを優先できる。 */
-export function distributeStaffWorkload(items: StaffWorkItem[], staffIds: string[], groupAdjacent: boolean, previousAssignments: Record<string, string> = {}) {
+export function distributeStaffWorkload(items: StaffWorkItem[], staffIds: string[], groupAdjacent: boolean, previousAssignments: StaffAssignmentHistory | StaffAssignmentHistory[] = {}) {
   const buckets = Object.fromEntries(staffIds.map(id => [id, { childIds: [] as string[], totalDays: 0 }]));
   if (!staffIds.length || !items.length) return buckets;
   const weights = items.map(item => item.days);
   const total = weights.reduce((sum, days) => sum + days, 0);
-  const hasHistory = items.some(item => staffIds.includes(previousAssignments[item.id]));
+  // 前月・2か月前・3か月前の順。欠損月は空のまま扱い、4か月前へ遡らない。
+  const history = (Array.isArray(previousAssignments)?previousAssignments:[previousAssignments]).slice(0,3);
+  const hasHistory = items.some(item => history.some(month=>staffIds.includes(month[item.id])));
   const score = (assignment: number[]) => {
     const sums = staffIds.map(() => 0);
     assignment.forEach((staff, index) => { sums[staff] += weights[index]; });
     const range = Math.max(...sums) - Math.min(...sums);
     const variance = sums.reduce((sum, days) => sum + (days - total / staffIds.length) ** 2, 0);
     const boundaries = assignment.slice(1).reduce((sum, staff, index) => sum + Number(staff !== assignment[index]), 0);
-    const repeats = assignment.reduce((sum, staff, index) => sum + Number(staffIds[staff] === previousAssignments[items[index].id]), 0);
+    const repeats = assignment.reduce((sum, staff, index) => sum + Number(history.some(month=>staffIds[staff]===month[items[index].id])), 0);
+    const recency = assignment.reduce((sum, staff, index) => sum + history.reduce((weight,month,age)=>weight+(staffIds[staff]===month[items[index].id]?3-age:0),0),0);
     if (hasHistory) return groupAdjacent
-      ? [Math.max(0, range - 2), repeats, boundaries, variance, range]
-      : [Math.max(0, range - 2), repeats, range, variance, boundaries];
+      ? [Math.max(0, range - 2), repeats, recency, boundaries, variance, range]
+      : [Math.max(0, range - 2), repeats, recency, range, variance, boundaries];
     return groupAdjacent ? [Math.max(0, range - 2), boundaries, variance] : [range, variance, boundaries];
   };
   const better = (a: number[], b: number[]) => {
@@ -48,7 +52,7 @@ export function distributeStaffWorkload(items: StaffWorkItem[], staffIds: string
     });
     if (better(score(adjacent), score(assignment))) assignment = adjacent;
   }
-  // スタッフ名だけを循環させれば、日数配分と列のまとまりを保って前月担当を避けられる。
+  // 日数配分と列のまとまりを保って、過去3か月の担当を避ける案も比較する。
   if (hasHistory) {
     const seed = [...assignment];
     for (let offset = 1; offset < staffIds.length; offset++) {

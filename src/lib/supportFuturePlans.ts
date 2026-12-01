@@ -16,7 +16,7 @@ export function collectOfficeFuturePlans(reports: SourceRecord[], treeCommunicat
     const date = supportDateKey(record.id.match(/(\d{4}-\d{2}-\d{2})$/)?.[1], month);
     const priority = excelExportOfficePriority(record.data, record.id, child, officeId, month);
     const text = nonempty(value);
-    if (!date || !attendance.has(date) || !priority || !text) return;
+    if (!date || !attendance.has(date) || !priority || typeof value !== 'string') return;
     if ((childData?.officeId || childData?.office) && !excelExportOfficePriority(childData, record.id, child, officeId, month)) return;
     const updated = time(record.data.updatedAt || record.data.createdAt);
     const old = latest[date];
@@ -26,9 +26,9 @@ export function collectOfficeFuturePlans(reports: SourceRecord[], treeCommunicat
   };
   for (const record of reports) {
     const data = record.data.results?.[child.id!];
-    if (data) add(record, nonempty(data.futurePlan) || data.future_plan, data);
+    if (data) add(record, typeof data.futurePlan==='string'?data.futurePlan:data.future_plan, data);
   }
-  for (const record of treeCommunications) add(record, nonempty(record.data.future_plan) || record.data.futurePlan);
+  for (const record of treeCommunications) add(record, typeof record.data.future_plan==='string'?record.data.future_plan:record.data.futurePlan);
   return result;
 }
 

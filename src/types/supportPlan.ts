@@ -1,3 +1,5 @@
+import type {ReviewNote} from '../lib/documentReview';
+import type {FuturePlanResolution} from '../lib/futurePlanConflicts';
 import { Timestamp } from 'firebase/firestore';
 
 // ---- 各日の支援記録（daily_reports コレクション） ----
@@ -14,6 +16,7 @@ export interface DailyReport {
     supportContent?: string[]; // 療育内容
     resultInfo: string;    // 療育を行った結果
     futurePlan: string;    // 今後の予定
+    futurePlanResolution?:FuturePlanResolution;
     isVerified?: boolean;  // 確認済みフラグ
   };
   archived: boolean;       // アーカイブ状態
@@ -24,6 +27,7 @@ export interface DailyReport {
 // ---- 支援実施計画のメタ情報（supportPlans コレクション） ----
 // ※ rows は daily_reports へ移行済み
 export interface SupportPlanMeta {
+  reviewNotes?:ReviewNote[];
   childId: string;
   month: string;         // 現在表示中の対象年月 "YYYY-MM"
   selectedProfPlanId?: string; // 選択された反映元の個別支援計画書ID

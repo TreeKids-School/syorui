@@ -1,0 +1,16 @@
+import {DropdownPanel} from './ui/DropdownPanel';
+import {tableReadTotals} from '../lib/tableReadUsage';
+import type {TableReadUsage as Usage} from '../lib/tableReadUsage';
+export function TableReadUsage({report,loading}:{report:Usage|null;loading:boolean}){
+  if(!report)return loading?<p role="status" className="px-2 text-xs text-slate-500">表の読み取りを計測中…</p>:null;
+  const totals=tableReadTotals(report);
+  return <div className="flex justify-end print:hidden"><DropdownPanel label="今回の表の読み取り" preferredHeight={480} variant="content" triggerContent={<span className="text-xs text-slate-500">{loading?'表の読み取りを計測中…':'今回の表：読み取りの目安 '+totals.serverReads.toLocaleString()+'件'+(totals.failures?'（一部取得失敗）':'')}</span>}>
+    <div className="space-y-3 p-3 text-sm text-slate-700"><p>{new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(report.finishedAt)}　{report.month}分</p>
+      <p className="font-semibold">サーバー読み取りの目安：{totals.serverReads.toLocaleString()}件</p>
+      <dl className="space-y-2">{report.groups.map(group=><div key={group.label} className="flex justify-between gap-3 border-b border-slate-100 pb-2"><dt>{group.label}</dt><dd className="whitespace-nowrap">{group.serverReads.toLocaleString()}件</dd></div>)}</dl>
+      <p className="text-xs text-slate-500">キャッシュ等の再利用：{totals.reuses}回（{totals.cacheDocuments.toLocaleString()}文書）</p>
+      <p className="text-xs leading-relaxed text-slate-500">表データ取得時の結果を集計しています。起動・通知・ほかの画面や端末は含みません。空の検索は1件として計算します。インデックス読取り・通信の再試行などを含む請求件数とは一致しない場合があります。</p>
+      {totals.failures>0&&<p role="alert" className="text-xs text-rose-600">{totals.failures}回の取得に失敗したため、不完全な計測です。</p>}
+    </div>
+  </DropdownPanel></div>;
+}

@@ -1,0 +1,24 @@
+import {useNavigate} from 'react-router-dom';
+import {documentRoute} from '../lib/documentRoutes';
+import {useContext,useEffect,useState} from 'react';
+import {AlertTriangle,X} from 'lucide-react';
+import {AccountTasksContext} from './AccountTasksProvider';
+import {ViewportModal} from './ViewportModal';
+import type {FuturePlanConflict,FuturePlanResolution} from '../lib/futurePlanConflicts';
+
+/** 読み込み済みの情報だけで通知。通知のための追加取得・本文の自動上書きは行わない。 */
+export function FuturePlanConflictNotice({scope,conflicts,ready,onResolve,onRefresh,writable=true}:{scope:string;conflicts:FuturePlanConflict[];ready:boolean;onResolve?:(conflict:FuturePlanConflict,source:FuturePlanResolution['source'])=>Promise<void>;onRefresh?:()=>Promise<void>;writable?:boolean}){
+  const {publishFutureConflicts}=useContext(AccountTasksContext),[open,setOpen]=useState(false);
+  const navigate=useNavigate(),[saving,setSaving]=useState(''),[error,setError]=useState('');
+  const choose=async(item:FuturePlanConflict,source:FuturePlanResolution['source'])=>{if(!onResolve||saving)return;setSaving(item.id);setError('');try{await onResolve(item,source);}catch(error){setError(error instanceof Error?error.message:'選択を保存できませんでした。');}finally{setSaving('');}};
+  const signature=JSON.stringify(conflicts);
+  const [required,setRequired]=useState(false);
+  useEffect(()=>{if(!ready||!conflicts.length){setRequired(false);return;}if(onResolve){const timer=setTimeout(()=>setRequired(true),800);return()=>clearTimeout(timer);}},[signature,ready,!!onResolve]);
+  useEffect(()=>{if(ready)publishFutureConflicts(scope,JSON.parse(signature));},[scope,signature,ready,publishFutureConflicts]);
+  useEffect(()=>{setOpen(false);setRequired(false);setError('');},[scope]);
+  if(!ready||!conflicts.length)return null;
+  return <div className="mb-4 print:hidden">
+    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"><AlertTriangle size={18}/><span className="flex-1">業務管理日誌と内容が異なる項目が{conflicts.length}件あります。</span><button type="button" onClick={()=>setOpen(true)} className="min-h-10 rounded-xl border border-amber-300 bg-white px-4 font-semibold">内容を確認</button></div>
+    {(required||open)&&<ViewportModal className="fixed inset-0 z-[10030] flex items-center justify-center bg-slate-900/50 p-4"><section role="dialog" aria-modal="true" aria-labelledby="future-conflicts-title" className="flex max-h-[85dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"><header className="flex items-center justify-between border-b p-5"><h2 id="future-conflicts-title" className="font-bold">両アプリの内容を統一</h2>{!onResolve&&<button type="button" aria-label="閉じる" onClick={()=>setOpen(false)} className="min-h-10 min-w-10 rounded-xl hover:bg-slate-100"><X className="mx-auto" size={18}/></button>}</header><div className="space-y-5 overflow-y-auto p-5"><p className="text-sm text-slate-600">どちらの内容に揃えるか選んでください。選んだ項目を、同じ児童・同じ日について業務管理日誌と書類アプリの両方に反映します。</p>{error&&<div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-rose-700"><p>{error}</p>{onRefresh&&<button type="button" disabled={!!saving} onClick={async()=>{setSaving('refresh');try{await onRefresh();setError('');}catch(error){setError(error instanceof Error?error.message:'再取得できませんでした。');}finally{setSaving('');}}} className="min-h-10 rounded-xl border border-slate-200 px-4 text-slate-700 disabled:opacity-50">最新の内容を再取得</button>}</div>}{!writable&&onResolve&&<p role="alert" className="text-sm text-amber-700">編集権を確認中です。</p>}{conflicts.map(item=><section key={item.id} className="rounded-xl border border-slate-200 p-4"><h3 className="mb-3 text-sm font-bold">{item.childName} · {item.month.slice(0,4)}年{item.date} · {item.field==='treeCommunication'?'ツリー通信':'今後の予定'}</h3><div className="grid gap-4 md:grid-cols-2">{[['書類アプリ',item.documentPlan],['業務管理日誌',item.journalPlan]].map(([label,text])=><div key={label}><h4 className="mb-2 text-xs font-semibold text-slate-500">{label}</h4><p className="whitespace-pre-wrap rounded-xl bg-slate-50 p-3 text-sm">{text}</p></div>)}</div>{onResolve?<div className="mt-4 flex flex-wrap gap-3"><button type="button" disabled={!writable||!!saving} onClick={()=>void choose(item,'document')} className="min-h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold disabled:opacity-50">書類アプリの内容に統一</button><button type="button" disabled={!writable||!!saving} onClick={()=>void choose(item,'journal')} className="min-h-10 rounded-xl bg-primary px-4 text-sm font-semibold text-white disabled:opacity-50">業務管理日誌の内容に統一</button>{saving===item.id&&<span role="status" className="text-sm text-slate-500">保存中…</span>}</div>:<button type="button" onClick={()=>navigate(documentRoute('implementation',item.childId,item.month))} className="mt-4 min-h-10 rounded-xl bg-primary px-4 text-sm font-semibold text-white">書類を開いて選択</button>}</section>)}</div></section></ViewportModal>}
+  </div>;
+}

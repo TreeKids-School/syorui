@@ -10,10 +10,11 @@ import {StaffAccountBadge} from './StaffAccountBadge';
 /** デスクトップのヘッダー右端に置く通知・アカウント。 */
 export function HeaderAccountActions({mobile=false}:{mobile?:boolean}) {
   const tasks=useContext(AccountTasksContext);
+  const notificationCount=tasks.notifications.length+tasks.futureConflicts.length;
   const [signingOut,setSigningOut]=useState(false);
   const [error,setError]=useState('');
   return <div className={(mobile?'flex md:hidden':'hidden md:flex')+' shrink-0 items-center gap-3 border-l border-slate-200 pl-3 print:hidden'}>
-    <DropdownPanel label="通知" onOpen={tasks.refresh} preferredHeight={520} icon={<span className="relative"><Bell size={20}/>{tasks.notifications.length>0&&<span className="absolute -right-2 -top-2 flex min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white" aria-label={tasks.notifications.length+'件の通知'}>{tasks.notifications.length}</span>}</span>}>
+    <DropdownPanel label="通知" onOpen={tasks.refresh} preferredHeight={520} icon={<span className="relative"><Bell size={20}/>{notificationCount>0&&<span className="absolute -right-2 -top-2 flex min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white" aria-label={notificationCount+'件の通知'}>{notificationCount}</span>}</span>}>
       {close=><AccountTaskList notificationsOnly close={close}/>}
     </DropdownPanel>
     <DropdownPanel label="アカウント" onOpen={tasks.refresh} preferredHeight={520} variant="content" triggerContent={<span className={mobile?'[&>span>span:last-child]:hidden':''}><StaffAccountBadge/></span>}>

@@ -15,7 +15,7 @@ export function copyProfessionalPeriod(source:PeriodCopySource,childId:string,of
     target.data.startMonth=targetMonth;target.data.createdAt=targetMonth+'-01';
     target.data.archived=false;target.data.isPrimary=index===0;
     if(kind==='hours')target.data.effectiveStartDate=targetMonth+'-01';
-    for(const key of ['archivedAt','archivedBy','reflectedStartMonth','reflectedEndMonth'])delete target.data[key];
+    for(const key of ['archivedAt','archivedBy','reflectedStartMonth','reflectedEndMonth','reviewNotes'])delete target.data[key];
     if(kind!=='hours'){target.data.guardianName='';target.data.signDate='';target.data.isReflected=false;}
     targets.push(target);
     }

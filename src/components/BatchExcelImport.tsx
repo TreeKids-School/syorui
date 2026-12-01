@@ -698,30 +698,7 @@ export const BatchExcelImport: React.FC<BatchExcelImportProps> = ({
           batchOpCount+=2;
           await commitBatchIfNeeded();
 
-          // tree_communications への反映（今後の予定を反映、ツリー通信本文は消去せず保護）
-          if (finalFuture || finalExternalInfo) {
-            const childTreeDoc: any = {
-              name: item.matchedChildName,
-              future_plan: finalFuture,
-              pickupLocation: '',
-              endTime: '',
-              transportTime: '',
-              notes: '',
-              officeId: staffOfficeId,
-              updatedAt: new Date().toISOString()
-            };
-            if (finalExternalInfo) {
-              childTreeDoc.tree_comm_text = finalExternalInfo;
-            }
-
-            if (staffOfficeId) {
-              const treeRefPref = doc(db, `children/${childId}/app_categories/書類管理/tree_communications`, `${staffOfficeId}_${rec.formattedDate}`);
-              currentBatch.set(treeRefPref, childTreeDoc, { merge: true });
-              batchOpCount++;
-              await commitBatchIfNeeded();
-            }
-          }
-
+          // 業務管理日誌の参照元には保存しない。
           processedRecords++;
         }
 

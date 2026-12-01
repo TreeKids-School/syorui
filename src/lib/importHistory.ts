@@ -1,4 +1,4 @@
-import { doc, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { doc, serverTimestamp, type Firestore, type WriteBatch } from 'firebase/firestore';
 import { db } from './firebase';
 
 export interface PlanGoalSnapshot {
@@ -48,7 +48,7 @@ export interface ImportHistoryAction {
 /**
  * アンドゥ（元に戻す）を実行する
  */
-export async function performUndo(action: ImportHistoryAction): Promise<void> {
+export async function performUndo(action: ImportHistoryAction, writeBatch:(database:Firestore)=>WriteBatch): Promise<void> {
   let currentBatch = writeBatch(db);
   let opCount = 0;
   const MAX_BATCH_OPS = 250;
@@ -64,7 +64,6 @@ export async function performUndo(action: ImportHistoryAction): Promise<void> {
   };
 
   if (action.actionType === 'delete') {
-    const officeTag = action.officeId === 'LNrWc8f6G703aUYRZ5e2' ? 'サーチ' : action.officeId === 'nWioUcWXUskreYjmSL8p' ? 'ホーム' : '';
 
     // 1. 削除された日報レコード（daily_reports）を正規化フォーマットで完全に復元
     if (action.deletedRows && action.deletedRows.length > 0) {
@@ -102,23 +101,7 @@ export async function performUndo(action: ImportHistoryAction): Promise<void> {
         };
         await addBatchOp((b) => b.set(dRef, payload));
 
-        // ツリー通信（tree_communications）の復元
-        if (formattedDate && row.childId) {
-          const treePayload = {
-            name: "",
-            tree_comm_text: row.content?.externalInfo || "",
-            future_plan: row.content?.futurePlan || "",
-            pickupLocation: "",
-            endTime: "",
-            transportTime: "",
-            notes: "",
-            officeId: action.officeId,
-            office: officeTag,
-            updatedAt: new Date().toISOString()
-          };
-          const prefRef = doc(db, `children/${row.childId}/app_categories/書類管理/tree_communications`, `${action.officeId}_${formattedDate}`);
-          await addBatchOp((b) => b.set(prefRef, treePayload, { merge: true }));
-        }
+        // 削除した書類だけを復元し、業務管理日誌の通信は変更しない。
       }
     }
 
@@ -171,17 +154,7 @@ export async function performUndo(action: ImportHistoryAction): Promise<void> {
     }
   }
 
-  // 4. ツリー通信（tree_communications）の復元（既存の予定があった場合のみ元に戻す。空文字での消去は行わない）
-  for (const tree of action.before.treeComms) {
-    const prefRef = doc(db, `children/${tree.childId}/app_categories/書類管理/tree_communications`, tree.prefDocId);
-
-    if (tree.hadExisting && tree.futurePlan) {
-      await addBatchOp((b) => b.set(prefRef, {
-        future_plan: tree.futurePlan,
-        updatedAt: new Date().toISOString()
-      }, { merge: true }));
-    }
-  }
+  // 履歴操作でも業務管理日誌の参照元には書き戻さない。
 
   if (opCount > 0) {
     await currentBatch.commit();
@@ -191,7 +164,7 @@ export async function performUndo(action: ImportHistoryAction): Promise<void> {
 /**
  * リドゥ（やり直す）を実行する
  */
-export async function performRedo(action: ImportHistoryAction): Promise<void> {
+export async function performRedo(action: ImportHistoryAction, writeBatch:(database:Firestore)=>WriteBatch): Promise<void> {
   let currentBatch = writeBatch(db);
   let opCount = 0;
   const MAX_BATCH_OPS = 250;
@@ -251,15 +224,7 @@ export async function performRedo(action: ImportHistoryAction): Promise<void> {
     }, { merge: true }));
   }
 
-  // 3. ツリー通信を再適用
-  for (const tree of action.after.treeComms) {
-    const prefRef = doc(db, `children/${tree.childId}/app_categories/書類管理/tree_communications`, tree.prefDocId);
-
-    await addBatchOp((b) => b.set(prefRef, {
-      ...tree.payload,
-      updatedAt: new Date().toISOString()
-    }, { merge: true }));
-  }
+  // 履歴操作でも業務管理日誌の参照元には書き戻さない。
 
   if (opCount > 0) {
     await currentBatch.commit();

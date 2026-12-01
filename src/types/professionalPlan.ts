@@ -1,3 +1,4 @@
+import type {ReviewNote} from '../lib/documentReview';
 // ---- 個別支援計画書 型定義 ----
 
 export type SupportCategory = '本人支援' | '家族支援' | '移行支援';
@@ -15,6 +16,7 @@ export interface SupportRow {
 }
 
 export interface ProfessionalPlanDoc {
+  reviewNotes?:ReviewNote[];
   id?: string;
   archived?:boolean;
   isPrimary?:boolean;
@@ -52,6 +54,7 @@ export interface DaySchedule {
 }
 
 export interface ServiceHoursPlan {
+  reviewNotes?:ReviewNote[];
   id?: string;
   archived?:boolean;
   isPrimary?:boolean;

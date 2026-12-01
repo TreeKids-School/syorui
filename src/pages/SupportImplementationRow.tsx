@@ -1,5 +1,6 @@
+import {ReviewTextArea} from '../components/DocumentReview';
 import {buildSingleDayTreeCommunicationCopy} from '../lib/treeCommunicationCopy';
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import { 
   Archive, Trash2, 
   ArchiveRestore, 
@@ -21,7 +22,7 @@ const SUPPORT_CONTENT_OPTIONS = [
 
 export const SupportImplementationRow = React.memo(({ 
   row, idx, supportGoals, isNewsletterCollapsed, isEditingDate, onEditDate, onFinishEditDate,
-  updateRowDate, toggleSupportContent, updateRowContent, handleSyncFromNewsletter, archiveRow, onDeleteRow, newsletters,
+  updateRowDate, toggleSupportContent, updateRowContent, handleSyncFromNewsletter, archiveRow, onDeleteRow, newsletters, onGetNewsletter,
   isSelectionMode, isSelected, onToggleSelect, isRecentlyImported
 }: {
   row: DailyReport;
@@ -31,19 +32,23 @@ export const SupportImplementationRow = React.memo(({
   isEditingDate: boolean;
   onEditDate: () => void;
   onFinishEditDate: () => void;
-  updateRowDate: (idx: number, field: 'month' | 'day', val: string) => void;
+  updateRowDate: (idx: number, date:string) => boolean;
   toggleSupportContent: (idx: number, content: string) => void;
   updateRowContent: (idx: number, field: keyof DailyReport['content'], val: any) => void;
   handleSyncFromNewsletter: (idx: number, dateStr: string) => void;
   archiveRow: (idx: number) => void;
   onDeleteRow: (idx: number) => void;
   newsletters: Record<string, string>;
+  onGetNewsletter?: (row:DailyReport)=>Promise<string>;
   isSelectionMode?: boolean;
   isSelected?: boolean;
   onToggleSelect?: () => void;
   onSingleAiConvert: (idx: number) => void;
   isRecentlyImported?: boolean;
 }) => {
+  const [dateMonth,setDateMonth]=useState('');
+  const [dateDay,setDateDay]=useState('');
+  useEffect(()=>{if(isEditingDate){setDateMonth(row.date.match(/(\d+)月/)?.[1]||'');setDateDay(row.date.match(/(\d+)日/)?.[1]||'');}},[isEditingDate,row.date]);
   const resultRef = useRef<HTMLTextAreaElement>(null);
   const futureRef = useRef<HTMLTextAreaElement>(null);
 
@@ -73,15 +78,18 @@ export const SupportImplementationRow = React.memo(({
     }
   };
 
-  const handleOpenGemini = () => {
-    const textToCopy = row.content.externalInfo || '';
+  const copyingSource=useRef(false);
+  const handleOpenGemini = async () => {
+    if(copyingSource.current)return;copyingSource.current=true;
+    try{
+    const textToCopy = onGetNewsletter?await onGetNewsletter(row):row.content.externalInfo || '';
     if (!textToCopy.trim()) {
       alert('コピーするツリー通信がありません。');
       return;
     }
     
     // クリップボードにコピー
-    navigator.clipboard.writeText(buildSingleDayTreeCommunicationCopy(row.planMonth,row.date,textToCopy,supportGoals))
+    await navigator.clipboard.writeText(buildSingleDayTreeCommunicationCopy(row.planMonth,row.date,textToCopy,supportGoals))
       .then(() => {
         // コピー成功時に専用のGemini URLを新しいタブで開く
         window.open('https://gemini.google.com/gem/673e06b69513', '_blank');
@@ -90,6 +98,7 @@ export const SupportImplementationRow = React.memo(({
         console.error('クリップボードへのコピーに失敗しました', err);
         alert('クリップボードへのコピーに失敗しました。お使いのブラウザの設定をご確認ください。');
       });
+    }catch(error){alert(error instanceof Error?error.message:'ツリー通信を取得できませんでした。');}finally{copyingSource.current=false;}
   };
 
   const handlePasteFromClipboard = async () => {
@@ -157,24 +166,25 @@ export const SupportImplementationRow = React.memo(({
                   type="number"
                   className="w-12 h-10 text-center font-bold outline-none bg-white border border-slate-300 rounded-lg text-lg"
                   style={{ touchAction: 'pan-y' }}
-                  value={row.date.match(/(\d+)月/)?.[1] || ''}
-                  onChange={e => updateRowDate(idx, 'month', e.target.value)}
+                  value={dateMonth}
+                  onChange={e => setDateMonth(e.target.value)}
                 />
                 <span className="text-slate-400 font-bold">/</span>
                 <input
                   type="number"
                   className="w-12 h-10 text-center font-bold outline-none bg-white border border-slate-300 rounded-lg text-lg"
                   style={{ touchAction: 'pan-y' }}
-                  value={row.date.match(/(\d+)日/)?.[1] || ''}
-                  onChange={e => updateRowDate(idx, 'day', e.target.value)}
+                  value={dateDay}
+                  onChange={e => setDateDay(e.target.value)}
                 />
               </div>
               <button
-                onClick={onFinishEditDate}
+                onClick={()=>{if(updateRowDate(idx,dateMonth+'月'+dateDay+'日'))onFinishEditDate();}}
                 className="flex items-center gap-2 text-xs text-primary font-bold bg-primary/10 hover:bg-primary/20 rounded-full px-4 py-1.5"
               >
                 <Check size={14} /> 完了
               </button>
+              <button type="button" onClick={onFinishEditDate} className="text-xs text-slate-500 px-3 py-2">キャンセル</button>
             </div>
           ) : (
             <div className="flex flex-col items-center md:items-start gap-1 group">
@@ -215,10 +225,10 @@ export const SupportImplementationRow = React.memo(({
           {!isNewsletterCollapsed ? (
             <>
               <div className="text-sm md:text-[12px] whitespace-pre-wrap overflow-visible pr-1 text-slate-700 leading-relaxed">
-                {(newsletters[row.date] || row.content.externalInfo || '---').trim()}
+                {((Object.hasOwn(newsletters,row.date)?newsletters[row.date]:row.content.externalInfo) || '---').trim()}
               </div>
               {!row.archived && (
-                <button onClick={() => handleSyncFromNewsletter(idx, row.date)} className="absolute right-2 top-14 md:top-1 p-2 rounded-full bg-primary text-white shadow-lg md:shadow-none md:bg-primary/10 md:text-primary md:opacity-0 md:group-hover:opacity-100 transition-all">
+                <button onClick={() => handleSyncFromNewsletter(idx, row.date)} title="業務管理日誌の参照情報を再取得" aria-label="業務管理日誌の参照情報を再取得" className="absolute right-2 top-14 md:top-1 p-2 rounded-full bg-primary text-white shadow-lg md:shadow-none md:bg-primary/10 md:text-primary md:opacity-0 md:group-hover:opacity-100 transition-all">
                   <RefreshCw size={14} />
                 </button>
               )}
@@ -276,7 +286,7 @@ export const SupportImplementationRow = React.memo(({
         <div className="md:hidden print:hidden text-[11px] font-bold text-slate-500 bg-slate-200/50 px-3 py-1.5 border-b border-slate-200">療育を行った結果</div>
         
         <div className="p-4 md:p-1">
-          <textarea
+          <ReviewTextArea reviewField={'days:'+(row.id||row.localKey||row.date)+':resultInfo'}
             ref={resultRef}
             className="w-full text-sm md:text-sm min-h-[80px] md:min-h-[100px] outline-none bg-transparent resize-none print:hidden pb-10 overflow-y-hidden leading-relaxed"
             style={{ touchAction: 'pan-y' }}
@@ -343,7 +353,7 @@ export const SupportImplementationRow = React.memo(({
       >
         <div className="md:hidden print:hidden text-[11px] font-bold text-slate-500 bg-slate-200/50 px-3 py-1.5 border-b border-slate-200">今後の予定</div>
         <div className="p-4 md:p-1">
-          <textarea
+          <ReviewTextArea reviewField={'days:'+(row.id||row.localKey||row.date)+':futurePlan'}
             ref={futureRef}
             className="w-full text-sm md:text-sm min-h-[60px] md:min-h-[80px] outline-none bg-transparent resize-none print:hidden pb-10 overflow-y-hidden leading-relaxed"
             style={{ touchAction: 'pan-y' }}

@@ -1,3 +1,12 @@
+import {FuturePlanConflictNotice} from '../components/FuturePlanConflictNotice';
+import {futurePlanConflicts,treeCommunicationConflicts} from '../lib/futurePlanConflicts';
+import {groupSupportDailyRecords} from '../lib/supportDailyRecords';
+import {officeAttendanceDates} from '../lib/supportOfficeAttendance';
+import {collectOfficeFuturePlans} from '../lib/supportFuturePlans';
+import {createDeferredTreeReader,collectOfficeTreeTexts,treeRequestDates,type TreeSourceRecord} from '../lib/deferredTreeCommunications';
+import {TableReadUsage} from '../components/TableReadUsage';
+import {createTableReadMeter} from '../lib/tableReadUsage';
+import type {TableReadUsage as TableReadReport} from '../lib/tableReadUsage';
 import {notifyAccountTasksChanged} from '../lib/accountTaskEvents';
 import {useAccountSummaryOrder} from '../hooks/useAccountSummaryOrder';
 import {SUMMARY_COUNT_ROWS,normalizeHiddenCountRows,summaryCountValue,filterZeroAttendanceChildren} from '../lib/summaryTableRows';
@@ -35,7 +44,6 @@ import { BatchExcelImport } from '../components/BatchExcelImport';
 import {excelExportOfficePriority} from '../lib/excelExportOfficeScope';
 import {countSummaryAttendance, requiredSummaryDays,summaryAdoptionTargets} from '../lib/summaryAttendance';
 import {getMonthlyTreeCommunications,invalidateMonthlyTreeCommunications} from '../lib/monthlyTreeCommunications';
-import {summaryTreeReadDates} from '../lib/summaryTreeRead';
 import {describeReadError} from '../lib/readError';
 import { SettingsGroup, settingsRowClass } from '../components/SettingsGroup';
 import { getMonthlySettings, monthlySettingsRef } from '../lib/monthlySettings';
@@ -241,7 +249,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   // スタッフ一覧および担当スタッフ割り当て
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [assignedStaffMap, setAssignedStaffMap] = useState<Record<string, string>>({});
-  const [previousStaffAssignments, setPreviousStaffAssignments] = useState<Record<string, string>>({});
+  const [staffAssignmentHistory, setStaffAssignmentHistory] = useState<Record<string, string>[]>([]);
   const [staffAssignmentLoadedScope, setStaffAssignmentLoadedScope] = useState('');
   const [staffAssignmentLoadError, setStaffAssignmentLoadError] = useState('');
   const [staffAssignmentReload, setStaffAssignmentReload] = useState(0);
@@ -401,17 +409,18 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     let cancelled = false;
     setStaffAssignmentLoadedScope('');
     setStaffAssignmentLoadError('');
-    setPreviousStaffAssignments({});
+    setStaffAssignmentHistory([]);
     setAssignedStaffMap({});
     setExcludeIndividualWritingDays(false);
     const loadStaffAssignments = async () => {
       if (!selectedOfficeId || !currentMonth) return;
       try {
         const assignDocRef = doc(db, 'offices', selectedOfficeId, 'monthly_staff_assignments', currentMonth);
-        const previousRef = doc(db, 'offices', selectedOfficeId, 'monthly_staff_assignments', shiftCalendarMonth(currentMonth, -1));
-        const [snap, previousSnap] = await Promise.all([getDoc(assignDocRef), getDoc(previousRef)]);
+        const historyRefs=[1,2,3].map(offset=>doc(db,'offices',selectedOfficeId,'monthly_staff_assignments',shiftCalendarMonth(currentMonth,-offset)));
+        const [snap,...historySnaps] = await Promise.all([getDoc(assignDocRef),...historyRefs.map(ref=>getDoc(ref))]);
+        const previousSnap=historySnaps[0];
         if (cancelled) return;
-        setPreviousStaffAssignments(previousSnap.exists() ? previousSnap.data().assignments || {} : {});
+        setStaffAssignmentHistory(historySnaps.map(snapshot=>snapshot.exists()?snapshot.data().assignments||{}:{}));
         const distributionOptions = (snap.exists() ? snap.data().distributionOptions : undefined)
           ?? (previousSnap.exists() ? previousSnap.data().distributionOptions : undefined);
         setExcludeIndividualWritingDays(distributionOptions?.excludeIndividualDays === true);
@@ -453,28 +462,39 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     }
   }, [assignedStaffMap, selectedOfficeId, currentMonth]);
 
+  const deferredTree=useRef(createDeferredTreeReader(getMonthlyTreeCommunications));
+  const copyGoals=useRef<{key:string;value:ReturnType<typeof loadCopySupportGoals>}|null>(null);
+  const tableTreeSources=useRef<{scope:string;records:TreeSourceRecord[]}>({scope:'',records:[]});
   // ---- 全児童のツリー通信を一括コピー（療育結果が未記入のもののみ） ----
   const getAllTreeCommunicationsText = async () => {
     const scope=selectedOfficeId+'_'+currentMonth;
     const groups:{id:string;lines:string[]}[]=[];
+    const loadedTexts:Record<string,Record<string,string>>={},loadedFutures:Record<string,Record<string,string>>={};
 
-    childrenData.forEach((child) => {
+    await Promise.all(childrenData.map(async (child) => {
       if (!child.id) return;
       
-      const childTexts = mergedData.treeCommTexts[child.id] || {};
+      let childTexts = mergedData.treeCommTexts[child.id] || {};
       const childReports = mergedData.dailyReports[child.id] || {};
       const adoptedDates=new Set([...(selectedDaysMap[child.id]||[])].map(day=>monthNum+'月'+day+'日'));
       const attendance=new Set(Object.entries(mergedData.attendance[child.id]||{}).filter(([,entry])=>entry.officeId===selectedOfficeId&&!entry.isAbsent&&!entry.isWaitlist).map(([date])=>date));
-      const sourceRows=Object.entries(childReports).map(([date,report])=>({...report,date}));
+      const needed=[...adoptedDates].filter(date=>attendance.has(date)&&!(childReports[date]?.archived!==true&&childReports[date]?.content?.resultInfo?.trim()));
+      if(needed.length){const records=await deferredTree.current.load(child.id,selectedOfficeId,currentMonth,treeRequestDates(currentMonth,needed));if(adoptionScope.current!==scope)throw new Error('対象月または事業所が変わりました。');childTexts={...childTexts,...collectOfficeTreeTexts(tableTreeSources.current.scope===scope?tableTreeSources.current.records:[],records,child,selectedOfficeId,currentMonth,attendance)};loadedTexts[child.id]=childTexts;loadedFutures[child.id]=collectOfficeFuturePlans(tableTreeSources.current.scope===scope?tableTreeSources.current.records:[],records,child,selectedOfficeId,currentMonth,attendance);}
+      const sourceRows=Object.entries(childReports).map(([date,report])=>({...report,date,content:{...report.content,externalInfo:childTexts[date]||report.content?.externalInfo||''}}));
       const childRowsText=adoptedTreeCommunications(currentMonth,sourceRows,childTexts,attendance,adoptedDates,true).map(item=>'- '+item.date+': '+item.text);
 
       if (childRowsText.length > 0) {
         groups.push({id:child.id,lines:childRowsText});
       }
-    });
+    }));
 
+    if(adoptionScope.current!==scope)throw new Error('対象月または事業所が変わりました。');
+    if(Object.keys(loadedTexts).length)setMergedData(previous=>({...previous,treeCommTexts:{...previous.treeCommTexts,...loadedTexts},treeCommFutures:{...previous.treeCommFutures,...loadedFutures}}));
     if(!groups.length)return '';
-    const goals=await loadCopySupportGoals(selectedOfficeId,currentMonth,groups.map(group=>group.id));
+    groups.sort((a,b)=>a.id.localeCompare(b.id));
+    const goalKey=scope+':'+groups.map(group=>group.id).join(',');
+    if(copyGoals.current?.key!==goalKey){const value=loadCopySupportGoals(selectedOfficeId,currentMonth,groups.map(group=>group.id));copyGoals.current={key:goalKey,value};void value.catch(()=>{if(copyGoals.current?.value===value)copyGoals.current=null;});}
+    const goals=await copyGoals.current!.value;
     if(adoptionScope.current!==scope)throw new Error('表示する事業所または対象月が変わりました。もう一度コピーしてください。');
     return '【対象月】'+currentMonth+'\n\n'+groups.map(group=>childGoalTreeSource(group.id,goals[group.id]||'',group.lines)).join('\n\n');
   };
@@ -551,40 +571,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
             batch.set(newRef, payload);
           }
 
-          const reportDoc = {
-            results: {
-              [childId]: {
-                D: existingReport?.content?.externalInfo || childTexts[dateKey] || ""
-              }
-            },
-            updatedAt: new Date().toISOString()
-          };
-          const reportRefNoPref = doc(db, 'reports', formattedDate);
-          batch.set(reportRefNoPref, reportDoc, { merge: true });
-
-          if (selectedOfficeId) {
-            const reportRefPref = doc(db, 'reports', `${selectedOfficeId}_${formattedDate}`);
-            batch.set(reportRefPref, reportDoc, { merge: true });
-          }
-
-          const childTreeDoc = {
-            name: child.fullName || "",
-            tree_comm_text: existingReport?.content?.externalInfo || childTexts[dateKey] || "",
-            future_plan: existingReport?.content?.futurePlan || childFutures[dateKey] || "",
-            pickupLocation: "",
-            endTime: "",
-            transportTime: "",
-            notes: "",
-            officeId: selectedOfficeId,
-            office: selectedOfficeId === 'LNrWc8f6G703aUYRZ5e2' ? 'サーチ' : selectedOfficeId === 'nWioUcWXUskreYjmSL8p' ? 'ホーム' : '',
-            updatedAt: new Date().toISOString()
-          };
-          const childTreeRefNoPref = doc(db, `children/${childId}/app_categories/書類管理/tree_communications`, formattedDate);
-          batch.set(childTreeRefNoPref, childTreeDoc, { merge: true });
-
-          const childTreeRefPref = doc(db, `children/${childId}/app_categories/書類管理/tree_communications`, `${selectedOfficeId}_${formattedDate}`);
-          batch.set(childTreeRefPref, childTreeDoc, { merge: true });
-
+          // 結果の登録では元のツリー通信・今後の予定を上書きしない。
           count++;batchRows++;
           if(batchRows>=50){await batch.commit();batch=writeBatch(db);batchRows=0;}
         }
@@ -605,6 +592,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   };
 
   // データ取得処理
+  const [tableReadReport,setTableReadReport]=useState<TableReadReport|null>(null);
   const childrenForReads=useRef(childrenData);childrenForReads.current=childrenData;
   const childrenReadKey=JSON.stringify(childrenData.map(child=>[child.id,child.offices]));
   const fetchData = useCallback(async () => {
@@ -616,6 +604,10 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     setMonthlyReadError('');
     setIsLoading(true);
     
+    const readMeter=createTableReadMeter(selectedOfficeId,currentMonth);
+    readMeter.skip('ツリー通信（初期取得なし）');
+    const readDocs=((request:any)=>readMeter.measure('日報・出席',getDocs(request))) as typeof getDocs;
+    const readDoc=((request:any)=>readMeter.measure('完了状態・表設定',getDoc(request))) as typeof getDoc;
     try {
       // 1. daily_reports の一括取得
       const dailyQuery = query(
@@ -623,59 +615,20 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
         where('planMonth', '==', currentMonth),
         where('officeId', '==', selectedOfficeId)
       );
-      const [dailySnap,completionSnap]=await Promise.all([measureRead('実施状況・当月の日報',getDocs(dailyQuery)),measureRead('実施状況・当月の完了状態',getDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth))))]);
+      const [dailySnap,completionSnap]=await Promise.all([measureRead('実施状況・当月の日報',readDocs(dailyQuery)),measureRead('実施状況・当月の完了状態',readDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth))))]);
       if(adoptionScope.current===readScope)setCompletedChildren({scope:readScope,ids:completedImplementationChildren(completionSnap.exists()?completionSnap.data():null)});
       
       const reportsGrouped: Record<string, Record<string, any>> = {};
-      dailySnap.docs.forEach(docSnap => {
-        const data = docSnap.data();
-        const childId = data.childId;
-        if (!childId) return;
-        const child = childrenData.find(child => child.id === childId);
-        if (!child || !excelExportOfficePriority(data, docSnap.id, child, selectedOfficeId, currentMonth)) return;
-
-        let dateStr = "";
-        let dObj: Date | null = null;
-        if (data.date && typeof data.date.toDate === 'function') {
-          dObj = data.date.toDate();
-        } else if (typeof data.date === 'string') {
-          const parts = data.date.split('-');
-          if (parts.length === 3) {
-            dObj = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-          } else {
-            const parsed = new Date(data.date);
-            if (!isNaN(parsed.getTime())) dObj = parsed;
-          }
+      const dailyRecords=dailySnap.docs.map(record=>({id:record.id,data:record.data()}));
+      for(const child of childrenData){
+        if(!child.id)continue;
+        const grouped=groupSupportDailyRecords(dailyRecords.filter(record=>record.data.childId===child.id),child,selectedOfficeId,currentMonth);
+        reportsGrouped[child.id]={};
+        for(const [date,records] of Object.entries(grouped)){
+          const representative=records.find(record=>!record.archived)||records[0];
+          reportsGrouped[child.id][date]={...representative,sourceRecords:records,content:{externalInfo:representative.content?.externalInfo||representative.externalInfo||'',supportContent:representative.content?.supportContent||[],resultInfo:representative.content?.resultInfo||'',futurePlan:representative.content?.futurePlan||'',isVerified:representative.content?.isVerified||false}};
         }
-
-        if (dObj) {
-          if (dObj.getFullYear() === year && (dObj.getMonth() + 1) === month) {
-            dateStr = `${dObj.getMonth() + 1}月${dObj.getDate()}日`;
-          }
-        }
-
-        if (dateStr) {
-          if (!reportsGrouped[childId]) reportsGrouped[childId] = {};
-          const existing = reportsGrouped[childId][dateStr];
-          const isArchived = data.archived === true;
-          // すでにアクティブ（非アーカイブ）な日報が存在する場合、アーカイブ日報で上書きしない
-          if (existing && !existing.archived && isArchived) {
-            return;
-          }
-          reportsGrouped[childId][dateStr] = {
-            id: docSnap.id,
-            ...data,
-            archived: isArchived,
-            content: {
-              externalInfo: data.content?.externalInfo || data.externalInfo || "",
-              supportContent: data.content?.supportContent || [],
-              resultInfo: data.content?.resultInfo || "",
-              futurePlan: data.content?.futurePlan || "",
-              isVerified: data.content?.isVerified || false,
-            }
-          };
-        }
-      });
+      }
 
       // 2. reports (ツリー通信および選択中事業所の出席情報) の一括取得
       const startPath = `${currentMonth}-01`;
@@ -684,12 +637,12 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       const endPathPrefixed = `${selectedOfficeId}_${currentMonth}-31`;
 
       const [reportsSnap1, reportsSnap2] = await Promise.all([
-        getDocs(query(
+        readDocs(query(
           collection(db, 'reports'),
           where(documentId(), '>=', startPath),
           where(documentId(), '<=', endPath)
         )),
-        selectedOfficeId ? getDocs(query(
+        selectedOfficeId ? readDocs(query(
           collection(db, 'reports'),
           where(documentId(), '>=', startPathPrefixed),
           where(documentId(), '<=', endPathPrefixed)
@@ -814,83 +767,20 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       processReportSnap(reportsSnap1);
       processReportSnap(reportsSnap2);
 
-      // 3. 各児童の tree_communications サブコレクション取得
-      await Promise.all(childrenData.map(async (child) => {
-        if (!child.id) return;
-        const dates = summaryTreeReadDates(currentMonth, attendanceDataMap[child.id], reportsGrouped[child.id]);
-        if (!dates.length) return;
-        try {
-          const snap = await getMonthlyTreeCommunications(child.id, selectedOfficeId, currentMonth, dates);
-          snap.forEach(d => {
-            const data = d.data();
-            if (!excelExportOfficePriority(data, d.id, child, selectedOfficeId, currentMonth)) return;
-            const parts = d.id.split('_');
-            let docOfficeId: string | null = null;
-            let dateStr = d.id;
-            if (parts.length === 2) {
-              docOfficeId = parts[0];
-              dateStr = parts[1];
-            }
+      // 個別書類と同じ事業所優先順位・欠席判定を使う。
+      const attendanceSources=[...reportsSnap1.docs,...(reportsSnap2?.docs||[])].map(record=>({id:record.id,data:record.data()}));
+      for(const child of childrenData){
+        if(!child.id)continue;
+        const dates=officeAttendanceDates(attendanceSources,child,selectedOfficeId,currentMonth);
+        treeCommFutureMap[child.id]=collectOfficeFuturePlans(attendanceSources,[],child,selectedOfficeId,currentMonth,dates);
+        const entries=attendanceDataMap[child.id] ||= {};
+        for(const date of new Set([...Object.keys(entries),...dates])) entries[date]={...entries[date],officeId:selectedOfficeId,isAbsent:!dates.has(date),isWaitlist:false};
+      }
 
-            // 1. 異なる事業所のIDプレフィックスならスキップ
-            if (docOfficeId && !matchesOffice(selectedOfficeId, docOfficeId)) {
-              return;
-            }
-            // データ内のofficeId / officeフィールドでのフィルタ
-            if (data.officeId && !matchesOffice(selectedOfficeId, data.officeId)) {
-              return;
-            }
-            if (data.office && !matchesOffice(selectedOfficeId, data.office)) {
-              return;
-            }
-
-            // 2. 複数所属の児童で、事業所情報が一切無いデータは混同回避のためスキップ
-
-            const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-            if (match) {
-              const yNum = parseInt(match[1], 10);
-              const mNum = parseInt(match[2], 10);
-              const dNum = parseInt(match[3], 10);
-              
-              if (yNum === year && mNum === month) {
-                const dateKey = `${mNum}月${dNum}日`;
-                const updatedAtStr = data.updatedAt || data.createdAt || "";
-
-                const tcFuture = data.future_plan || data.futurePlan;
-                if (tcFuture) {
-                  const existingPlan = treeCommFutureMap[child.id!]?.[dateKey];
-                  const existingUpdate = treeCommFutureUpdatedAtMap[child.id!]?.[dateKey] || "";
-                  if (!existingPlan || !existingUpdate || updatedAtStr > existingUpdate) {
-                    if (!treeCommFutureMap[child.id!]) treeCommFutureMap[child.id!] = {};
-                    treeCommFutureMap[child.id!][dateKey] = tcFuture;
-                    
-                    if (!treeCommFutureUpdatedAtMap[child.id!]) treeCommFutureUpdatedAtMap[child.id!] = {};
-                    treeCommFutureUpdatedAtMap[child.id!][dateKey] = updatedAtStr;
-                  }
-                }
-                
-                const tcText = data.tree_comm_text || (data.results?.[child.id!]?.D);
-                if (tcText) {
-                  const existingText = treeCommTextMap[child.id!]?.[dateKey];
-                  const existingUpdate = treeCommTextUpdatedAtMap[child.id!]?.[dateKey] || "";
-                  if (!existingText || !existingUpdate || updatedAtStr > existingUpdate) {
-                    if (!treeCommTextMap[child.id!]) treeCommTextMap[child.id!] = {};
-                    treeCommTextMap[child.id!][dateKey] = tcText;
-                    
-                    if (!treeCommTextUpdatedAtMap[child.id!]) treeCommTextUpdatedAtMap[child.id!] = {};
-                    treeCommTextUpdatedAtMap[child.id!][dateKey] = updatedAtStr;
-                  }
-                }
-              }
-            }
-          });
-        } catch (err) {
-          console.error(`Failed to fetch tree_communications for child ${child.id}:`, err);
-          throw err;
-        }
-      }));
-
-      if (adoptionScope.current !== readScope) return;
+      // 通信のサブコレクションはコピー操作時だけ取得する。
+      tableTreeSources.current={scope:readScope,records:[...reportsSnap1.docs,...(reportsSnap2?.docs||[])].map(record=>({id:record.id,data:record.data()}))};
+      deferredTree.current.clear();copyGoals.current=null;
+      if(adoptionScope.current!==readScope)return;
       setMergedData({
         dailyReports: reportsGrouped,
         treeCommTexts: treeCommTextMap,
@@ -922,7 +812,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
       // 4. 事業所サマリー設定の取得
       try {
-        const settingsSnap = await getDoc(doc(db, 'officeSummarySettings', selectedOfficeId));
+        const settingsSnap = await readDoc(doc(db, 'officeSummarySettings', selectedOfficeId));
         if (adoptionScope.current !== readScope) return;
         if (settingsSnap.exists()) {
           const data = settingsSnap.data();
@@ -960,6 +850,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       console.error("Error fetching monthly data:", error);
       if (adoptionScope.current === readScope) setMonthlyReadError(describeReadError(error));
     } finally {
+      if(adoptionScope.current===readScope)setTableReadReport(readMeter.finish());
       if (adoptionScope.current === readScope) setIsLoading(false);
       if (monthlyReadInFlight.current === readScope) monthlyReadInFlight.current = '';
     }
@@ -1160,8 +1051,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
   const distributionPreview = useMemo(() => distributeStaffWorkload(
     orderedChildren.filter(child => child.id && childWritingDays[child.id] > 0).map(child => ({ id: child.id!, days: childWritingDays[child.id!] })),
-    [...selectedStaffForDist], groupAdjacentColumns, previousStaffAssignments
-  ), [orderedChildren, childWritingDays, selectedStaffForDist, groupAdjacentColumns, previousStaffAssignments]);
+    [...selectedStaffForDist], groupAdjacentColumns, staffAssignmentHistory
+  ), [orderedChildren, childWritingDays, selectedStaffForDist, groupAdjacentColumns, staffAssignmentHistory]);
   const distributionTotals = Object.values(distributionPreview).map(bucket => bucket.totalDays);
   const distributionRange = distributionTotals.length ? Math.max(...distributionTotals) - Math.min(...distributionTotals) : 0;
   const hasStaffDistributionChanges = distributionTotals.some(days => days > 0) || individualOnlyChildren.some(id => assignedStaffMap[id]);
@@ -1220,7 +1111,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
   // 必要日数分を自動選択（提案）
   // ルール:
-  // 1. 個別療育の出席日はすべて必ず採用
+  // 1. 設定から算出した目標数の枠内で、個別療育の出席日を優先
   // 2. 採用は最大（マックス）で6日
   // 3. 採用数が上限に達した場合（または達する見込みの場合）、個別の日以外の採用を排除
   // 4. 可能な限り日数の間隔を均等に空けつつ（連日を極力避けて分散）、必要日数を選択
@@ -1298,9 +1189,9 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
           return;
         }
 
-        // 1. 個別療育の日はすべて必ず採用（ただし最大上限6日）
+        // 1. 設定から算出した目標数の枠内で、個別療育を優先する。
         individualDays.sort((a, b) => a - b);
-        const chosenIndividual = individualDays.slice(0, maxLimit);
+        const chosenIndividual = individualDays.slice(0, targetDaysCount);
 
         // 2. 残り採用可能枠を計算（上限 targetDaysCount から、採用した個別の分を差し引く）
         const remainingSlots = Math.max(0, targetDaysCount - chosenIndividual.length);
@@ -1374,7 +1265,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
           }
         }
 
-        // 4. 合計して Set に格納（個別療育日は必ず採用され、上限を超えた場合は集団療育が排除される）
+        // 4. 個別療育を優先して、目標数以内の採用日をまとめる。
         const finalChosen = [...chosenIndividual, ...chosenNonIndividual].sort((a, b) => a - b);
         recordSelection(child, targetDaysCount, finalChosen, candidates);
       });
@@ -1427,8 +1318,10 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
           if (isSelected) {
             // 正式採用対象
             if (existingReport && existingReport.id) {
-              if (existingReport.archived === true) {
-                const docRef = doc(db, 'daily_reports', existingReport.id);
+              if ((existingReport.sourceRecords||[existingReport]).some((record:any)=>record.archived === true)) {
+                const targets=(existingReport.sourceRecords||[existingReport]).filter((record:any)=>record.archived===true);
+                for(const target of targets){
+                const docRef = doc(db, 'daily_reports', target.id);
                 addOperation((b) => {
                   b.update(docRef, {
                     archived: false,
@@ -1436,7 +1329,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                   });
                   appendDocumentAudit(b,{officeId:selectedOfficeId,book:'implementation',childId:cId,month:currentMonth,operation:'採用日変更'},[{date:dateKey,field:'採用日',action:'採用'}]);
                 },2);
-                reportUpdates[cId][dateKey] = { ...existingReport, archived: false };
+                }
+                reportUpdates[cId][dateKey] = { ...existingReport, archived: false,sourceRecords:(existingReport.sourceRecords||[existingReport]).map((record:any)=>({...record,archived:false})) };
               }
             } else {
               // 既存ドキュメントがないが正式採用として選択された日 -> 新規作成
@@ -1474,7 +1368,9 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
           } else {
             // 未選択（アーカイブ対象）
             if (existingReport && existingReport.id && existingReport.archived !== true) {
-              const docRef = doc(db, 'daily_reports', existingReport.id);
+              const targets=(existingReport.sourceRecords||[existingReport]).filter((record:any)=>record.archived!==true);
+              for(const target of targets){
+              const docRef = doc(db, 'daily_reports', target.id);
               addOperation((b) => {
                 b.update(docRef, {
                   archived: true,
@@ -1482,7 +1378,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                 });
                 appendDocumentAudit(b,{officeId:selectedOfficeId,book:'implementation',childId:cId,month:currentMonth,operation:'採用日変更'},[{date:dateKey,field:'採用日',action:'解除'}]);
               },2);
-              reportUpdates[cId][dateKey] = { ...existingReport, archived: true };
+              }
+              reportUpdates[cId][dateKey] = { ...existingReport, archived: true,sourceRecords:(existingReport.sourceRecords||[existingReport]).map((record:any)=>({...record,archived:true})) };
             }
           }
         }
@@ -1580,7 +1477,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   };
 
   if (monthlyReadError) return <div role="alert" className="mx-auto mt-8 max-w-xl space-y-4 rounded-2xl border border-rose-200 bg-rose-50 p-6 text-rose-900">
-    <h2 className="font-bold">実施状況を読み込めませんでした</h2><p className="text-sm leading-relaxed">{monthlyReadError}</p>
+    <h2 className="font-bold">実施状況を読み込めませんでした</h2><TableReadUsage loading={isLoading} report={tableReadReport?.officeId===selectedOfficeId&&tableReadReport.month===currentMonth?tableReadReport:null}/><p className="text-sm leading-relaxed">{monthlyReadError}</p>
     <button type="button" disabled={isLoading} onClick={() => void fetchData()} className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm disabled:opacity-50">再試行</button>
   </div>;
 
@@ -1714,7 +1611,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                         <div className="font-bold text-slate-700">【必要日数の計算基準】</div>
                         <div>・放課後デイ: 出席12日以上で6日 / 6〜11日で4日 / 5日以下で2日</div>
                         <div>・児童発達支援: 出席12日以上で6回 / 12日未満で4回</div>
-                        <div>・個別療育: {summarySettings.addIndividualDays?'基準日数に上乗せ（最大6日）':'必要日数に含める'}</div>
+                        <div>・個別療育: {summarySettings.addIndividualDays?'基準超過分だけ必要数を増やす（最大6日）':'基準数を維持する'}</div>
                         <div>・個別療育・集団療育: それぞれの実際の出席日数</div>
                       </div>
                     </div>
@@ -1738,9 +1635,11 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
         </div>
       </div>
 
+      <TableReadUsage loading={isLoading} report={tableReadReport?.officeId===selectedOfficeId&&tableReadReport.month===currentMonth?tableReadReport:null}/>
       {orderPreferenceError&&<p role="alert" className="rounded-xl bg-rose-50 px-4 py-2 text-sm text-rose-700">{orderPreferenceError}</p>}
       {adoptionSaveError && <p role="alert" className="rounded-xl bg-rose-50 px-4 py-2 text-xs text-rose-700">{adoptionSaveError}</p>}
 
+      <FuturePlanConflictNotice scope={selectedOfficeId+':'+currentMonth+':all'} ready={!isLoading&&!monthlyReadError} conflicts={childrenData.flatMap(child=>child.id?[...futurePlanConflicts(Object.values(mergedData.dailyReports[child.id]||{}).flatMap((report:any)=>report.sourceRecords||[report]),mergedData.treeCommFutures[child.id]||{},{officeId:selectedOfficeId,childId:child.id,childName:child.fullName,month:currentMonth}),...treeCommunicationConflicts(Object.values(mergedData.dailyReports[child.id]||{}).flatMap((report:any)=>report.sourceRecords||[report]),mergedData.treeCommTexts[child.id]||{},{officeId:selectedOfficeId,childId:child.id,childName:child.fullName,month:currentMonth})]:[])}/>
       {/* 列幅を保ち、収まらない場合は表の中で横スクロール */}
       <div className="flex-1 min-h-0 bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden flex flex-col">
         {staffAssignmentLoadError&&<p role="alert" className="px-3 py-2 text-xs text-rose-600">{staffAssignmentLoadError}<button type="button" onClick={()=>setStaffAssignmentReload(value=>value+1)} className="ml-3 min-h-10 rounded-xl border px-3">担当を再読み込み</button></p>}
@@ -2255,13 +2154,13 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                   割り振りの基準
                 </div>
                 <p className="leading-relaxed text-[11px] text-blue-800">
-                  記入日数の差を2日以内に収めつつ、前月と同じ児童の担当が続かないように割り振ります。児童ごとの担当は1人にまとめます。
+                  記入日数の差を2日以内に収めつつ、過去3か月と同じ児童の担当をなるべく避け、最近の担当ほど重ならないように割り振ります。児童ごとの担当は1人にまとめます。
                 </p>
               </div>
 
               {staffAssignmentLoadError ? <div role="alert" className="flex items-center justify-between gap-3 rounded-xl bg-rose-50 p-3 text-xs text-rose-700">
                 {staffAssignmentLoadError}<button type="button" onClick={() => setStaffAssignmentReload(value => value + 1)} className="shrink-0 rounded-lg border border-rose-200 px-3 py-2">再読み込み</button>
-              </div> : staffAssignmentLoadedScope !== `${selectedOfficeId}_${currentMonth}` && <p className="text-xs text-slate-500">前月の担当を読み込み中…</p>}
+              </div> : staffAssignmentLoadedScope !== `${selectedOfficeId}_${currentMonth}` && <p className="text-xs text-slate-500">過去3か月の担当を読み込み中…</p>}
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-700">
                 個別療育の日を記入数に含めない
                 <input type="checkbox" checked={excludeIndividualWritingDays}
@@ -2509,8 +2408,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                 <SettingsGroup id="summary-table-calculation" title="採用日の計算方法">
                   <div className="grid gap-5 p-4 lg:grid-cols-[minmax(0,1fr)_212px]">
                     <div className="space-y-3">
-                      <p className="text-sm leading-relaxed text-slate-600">出席日数から算出した基準に、個別療育の日数を上乗せするか選びます。</p>
-                      {([{value:true,label:'個別療育の日数を上乗せする',description:'基準4日＋個別2日＝採用6日。'},{value:false,label:'上乗せしない（必要数に含める）',description:'基準4日の中に個別2日を含めて採用4日。'}] as const).map(option=><label key={String(option.value)} className={settingsRowClass+' rounded-xl border border-slate-200 hover:bg-slate-50'}><span><span className="block font-semibold">{option.label}</span><span className="mt-1 block text-xs leading-relaxed text-slate-500">{option.description}</span></span><input type="radio" name="summary-adoption-calculation" checked={tempSettings.addIndividualDays===option.value} onChange={()=>setTempSettings(previous=>({...previous,addIndividualDays:option.value}))} className="shrink-0 accent-green-600"/></label>)}
+                      <p className="text-sm leading-relaxed text-slate-600">個別療育の日数が基準数を超えた場合に、その超過分だけ必要数を増やすか選びます。</p>
+                      {([{value:true,label:'上乗せする（個別の超過分のみ）',description:'基準4日・個別5日なら必要5日。個別が4日以下なら必要4日。'},{value:false,label:'上乗せしない（基準数を維持）',description:'基準4日なら、個別5日でも必要4日のまま。'}] as const).map(option=><label key={String(option.value)} className={settingsRowClass+' rounded-xl border border-slate-200 hover:bg-slate-50'}><span><span className="block font-semibold">{option.label}</span><span className="mt-1 block text-xs leading-relaxed text-slate-500">{option.description}</span></span><input type="radio" name="summary-adoption-calculation" checked={tempSettings.addIndividualDays===option.value} onChange={()=>setTempSettings(previous=>({...previous,addIndividualDays:option.value}))} className="shrink-0 accent-green-600"/></label>)}
                     </div>
                     <AdoptionCalculationExample addIndividualDays={tempSettings.addIndividualDays} individualColor={tempSettings.individualColor}/>
                   </div>

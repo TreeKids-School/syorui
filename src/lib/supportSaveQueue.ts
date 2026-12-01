@@ -23,11 +23,11 @@ export function createLatestSaveQueue() {
 
 export function supportDraftSignature(meta: SupportPlanMeta | null, rows: DailyReport[]) {
   return JSON.stringify({meta: meta ? {childId: meta.childId, month: meta.month, goals: meta.goals,
-    author: meta.author, createdAt: meta.createdAt, selectedProfPlanId: meta.selectedProfPlanId, excludedDates: meta.excludedDates} : null,
+    author: meta.author, createdAt: meta.createdAt, reviewNotes: meta.reviewNotes, selectedProfPlanId: meta.selectedProfPlanId, excludedDates: meta.excludedDates} : null,
     rows: rows.map(row => ({childId: row.childId, planMonth: row.planMonth, date: row.date, staffId: row.staffId,
       type: row.type, archived: row.archived, content: {externalInfo: row.content?.externalInfo,
         supportContent: row.content?.supportContent, resultInfo: row.content?.resultInfo,
-        futurePlan: row.content?.futurePlan, isVerified: row.content?.isVerified}}))});
+        futurePlan: row.content?.futurePlan, futurePlanResolution:row.content?.futurePlanResolution, isVerified: row.content?.isVerified}}))});
 }
 
 /** 保存結果から受け取るのはIDだけ。保存中の編集・削除・並び替えはそのまま保つ。 */
