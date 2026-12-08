@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),ts=require('typescript');
-function load(path,imports={}){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText,{exports,require:id=>imports[id]||require(id)});return exports;}
+function load(path,imports={}){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText,{exports,require:id=>imports[id]||(id.endsWith('clinicalFirestore')?imports['firebase/firestore']:undefined)||require(id)});return exports;}
 let operations=[],store=new Map([['base',{archived:false,isPrimary:true}],['one',{archived:false,isPrimary:false}],['old',{archived:true,isPrimary:false}]]);
 const variants=load('src/lib/professionalVariants.ts',{'./documentAudit':{auditDocumentWrite(){}},'firebase/firestore':{doc:(_db,collection,id)=>({collection,id}),serverTimestamp:()=> 'server-time',runTransaction:async(_db,task)=>task({get:async ref=>{operations.push(['read',ref.id]);return {exists:()=>store.has(ref.id),data:()=>store.get(ref.id)};},set:(ref,data)=>operations.push(['write',ref.id,data])})},'./firebase':{db:{}}});
 assert.equal(variants.primaryVariantIndex([{variantIndex:0},{variantIndex:1,isPrimary:true}]),1);

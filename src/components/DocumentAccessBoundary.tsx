@@ -1,10 +1,11 @@
 import {documentTabSession} from '../lib/documentTabSession';
+import {registerDocumentSaveAccess} from '../lib/documentSaveAccess';
 import {createContext,useContext,useEffect,useMemo,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
 import {useNavigate,useParams} from 'react-router-dom';
 import {createPortal} from 'react-dom';
-import {doc,onSnapshot,runTransaction} from 'firebase/firestore';
-import type {Firestore,Transaction,WriteBatch} from 'firebase/firestore';
+import {doc,onSnapshot,runTransaction} from '../lib/clinicalFirestore';
+import type {Firestore,Transaction,WriteBatch} from '../lib/clinicalFirestore';
 import {auth,db} from '../lib/firebase';
 import {measureRead} from '../lib/readDiagnostics';
 import {describeReadError} from '../lib/readError';
@@ -39,6 +40,7 @@ function LeaseGate({officeId,childId,book,children}:{officeId:string;childId:str
     const verify=async(transaction:Transaction)=>{if(!permitted.current||!held.current)throw new Error('書類の編集権がないため保存を中止しました。画面の入力内容は保持しています。');const snapshot=await measureRead('保存時の編集権確認',transaction.get(ref));const lease=snapshot.exists()?snapshot.data() as DocumentLease:null;if(!ownsDocumentLease(lease,held.current,Date.now())){permitted.current=false;if(mounted.current){setOwner(lease);const foreign=lease&&lease.expiresAt>Date.now()&&lease.sessionId!==identity.current.sessionId;setStatus(foreign?'busy':'checking');if(!foreign)void renewCurrent.current?.();}throw new Error('別の画面が書類を開いたか、編集権の期限が切れたため保存を中止しました。');}};
     return {track,verify,writeBatch:(database:Firestore)=>guardedWriteBatch<Transaction>(body=>runTransaction(database,body),verify,track) as unknown as WriteBatch};
   },[ref]);
+  useEffect(()=>registerDocumentSaveAccess(officeId,childId,book,access.verify),[officeId,childId,book,access]);
   const check=async()=>{
     if(busy.current)return;busy.current=true;const ticket=++attempt.current;setError('');
     try{const sessionId=await documentTabSession();if(!mounted.current||ticket!==attempt.current)return;identity.current.sessionId=sessionId;const result=await access.track(store.acquire(identity.current));if(!mounted.current||ticket!==attempt.current){if(result.status==='held')await store.release(result.owner);return;}

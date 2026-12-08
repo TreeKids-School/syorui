@@ -1,4 +1,5 @@
-import {onSnapshot,queryEqual,type Query,type QuerySnapshot,type DocumentData} from 'firebase/firestore';
+import {decorateClinicalSnapshot} from './clinicalFirestore';
+import {onSnapshot,queryEqual,type Query,type QuerySnapshot,type DocumentData} from './clinicalFirestore';
 import {onAuthStateChanged} from 'firebase/auth';
 import {auth,db} from './firebase';
 
@@ -23,7 +24,7 @@ export function getSynchronizedDocs<T extends DocumentData>(scope:string,request
     const changed=new Set<string>();
     const finish=(error?:unknown,snapshot?:QuerySnapshot<T>)=>{
       if(done)return;done=true;clearTimeout(timer);stop();stopAuth();
-      if(error)reject(error);else resolve(snapshot!);
+      if(error)reject(error);else decorateClinicalSnapshot(snapshot!).then(resolve,reject);
     };
     const timer=setTimeout(()=>finish(new Error('最新データを確認できませんでした。通信状態を確認して再試行してください。')),20_000);
     try{

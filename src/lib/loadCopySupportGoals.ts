@@ -1,4 +1,4 @@
-import {collection,getDocsFromServer,query,where} from 'firebase/firestore';
+import {collection,getDocsFromServer,query,where} from './clinicalFirestore';
 import {db} from './firebase';
 import {measureRead} from './readDiagnostics';
 import {copySupportGoals} from './copySupportGoals';

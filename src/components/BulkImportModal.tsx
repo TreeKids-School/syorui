@@ -1,7 +1,7 @@
 import {ViewportModal} from './ViewportModal';
 import React, { useState } from 'react';
 import { X, FileSpreadsheet, Download, AlertCircle, CheckCircle2, Loader2, UploadCloud } from 'lucide-react';
-import { collection, writeBatch, doc } from 'firebase/firestore';
+import { collection, writeBatch, doc } from '../lib/clinicalFirestore';
 import { db } from '../lib/firebase';
 import type { Child } from '../data/mockData';
 

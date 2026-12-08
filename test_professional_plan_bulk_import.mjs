@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),ts=require('typescript'),XLSX=require('xlsx');
-function load(path,imports={}){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText,{exports,require:id=>imports[id]||require(id)});return exports;}
+function load(path,imports={}){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText,{exports,require:id=>imports[id]||(id.endsWith('clinicalFirestore')?imports['firebase/firestore']:undefined)||require(id)});return exports;}
 const status=load('src/lib/professionalPlanSheetStatus.ts'),draft=load('src/lib/professionalPlanDraft.ts'),effective=load('src/lib/professionalHoursStartDate.ts');
 const parser=load('src/lib/professionalPlanImport.ts',{'./professionalPlanSheetStatus':status,'./professionalPlanDraft':draft,'./professionalHoursStartDate':effective});
 const bulk=load('src/lib/professionalPlanBulkImport.ts',{'./professionalPlanDraft':draft});
@@ -62,3 +62,9 @@ assert.equal(bulk.planImportReadiness(ready,'home').canSave,false);assert.equal(
 assert.equal(bulk.planImportReadiness(ready.map(entry=>({...entry,childId:'one',confirmed:true})),'home').canSave,true);
 assert.equal(bulk.planImportReadiness(ready.map(entry=>({...entry,childId:'one',confirmed:true})),'').canSave,false);
 console.log('PASS: duplicate-ID/name matching, explicit child labels, safe ambiguity, folder depth selection, and visible save readiness conditions');
+
+operations=[];let leaseChecks=0;
+await storage.saveProfessionalPlanImport([targets[0]],false,async()=>{leaseChecks++;operations.push(['lease']);});
+assert.equal(leaseChecks,1);assert.equal(operations[0][0],'lease','単独書類では既存確認・保存と同じトランザクションで編集権を検証');
+operations=[];await assert.rejects(()=>storage.saveProfessionalPlanImport([targets[0]],true,async()=>{throw Error('lease lost');}),/lease lost/);assert.equal(operations.length,0);
+console.log('PASS: explicit skip/overwrite policy with atomic lease verification and zero writes after lease loss');

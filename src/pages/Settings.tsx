@@ -8,7 +8,7 @@ import {
   Save, Calendar, User, CheckCircle2, Settings as SettingsIcon, 
   LogOut
 } from 'lucide-react';
-import { setDoc, serverTimestamp } from 'firebase/firestore';
+import { setDoc, serverTimestamp } from '../lib/clinicalFirestore';
 import { auth } from '../lib/firebase';
 import type { Child } from '../data/mockData';
 

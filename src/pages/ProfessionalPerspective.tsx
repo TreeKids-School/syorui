@@ -1,3 +1,5 @@
+import {draftCopySourceMonth,saveDraftContentCopy,hasProfessionalPlanContent} from '../lib/copyDraftContent';
+import {saveProfessionalPlanImport} from '../lib/saveProfessionalPlanImport';
 import {DocumentReviewProvider,DocumentReviewToolbar,ReviewTextArea} from '../components/DocumentReview';
 import {StaffAccountContext} from '../components/StaffAccountBadge';
 import {professionalEditorRecord,professionalBlankPeriodKey} from '../lib/professionalEditorRecord';
@@ -24,10 +26,10 @@ import {DropdownPanel} from '../components/ui/DropdownPanel';
 import {menuActionClass} from '../components/ui/menuStyles';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Plus, Printer, Settings, Download, CheckCircle2, UploadCloud, Archive } from 'lucide-react';
+import { ArrowLeft, Copy, Plus, Printer, Settings, Download, CheckCircle2, UploadCloud, Archive } from 'lucide-react';
 import {
   doc, serverTimestamp, collection, query, where, getDocsFromServer as firestoregetDocs, runTransaction
-} from 'firebase/firestore';
+} from '../lib/clinicalFirestore';
 const getDocs=measureReads('個別支援計画書',firestoregetDocs);
 
 import { db } from '../lib/firebase';
@@ -250,6 +252,8 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   const [activeTab, setActiveTab] = useState<'final' | 'draft' | 'hours'>(logKind);
   const [plan, setPlan] = useState<ProfessionalPlanDoc | null>(null);
   const [hoursPlan, setHoursPlan] = useState<ServiceHoursPlan | null>(null);
+  const [contentCopy,setContentCopy]=useState<{scope:string;sourceMonth:string;sources:(ProfessionalPlanDoc&{officeId:string})[];selected:string;target:ProfessionalPlanDoc}|null>(null);
+  const [copyingContent,setCopyingContent]=useState(false),[contentCopyError,setContentCopyError]=useState('');
   const [printDocuments,setPrintDocuments]=useState<ProfessionalPrintDocument[]|null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -267,6 +271,8 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   const selectionScope=selectedOfficeId+'_'+childId+'_'+currentMonth+'_'+activeTab+'_'+showArchived;
   const scope=selectionScope+'_'+variantIndex;
   const activeScope=React.useRef(scope);activeScope.current=scope;
+  useEffect(()=>{setContentCopy(null);setContentCopyError('');},[scope]);
+
   const loadedScope=React.useRef(''),readSequence=React.useRef(0);
   const autoSaver=React.useRef<ReturnType<typeof createDocumentAutoSaver<ProfessionalDraft>>|null>(null);
   if(!autoSaver.current)autoSaver.current=createDocumentAutoSaver<ProfessionalDraft>(async (target,previous)=>{
@@ -420,58 +426,16 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   };
 
   // 一括インポート処理
-  const handleImportComplete = async (importedPlans: ProfessionalPlanDoc[], importedHours: ServiceHoursPlan[]) => {
-    if (!childId) return;
-
-    const confirmMsg = `パースされた計画書 ${importedPlans.length} 件、利用時間 ${importedHours.length} 件を一括保存しますか？\n(既存の同期間・状態のデータは上書き更新されます)`;
-    if (!window.confirm(confirmMsg)) return;
-
-    setIsLoading(true);
-    try {
-      await autoSaver.current!.flushAll();
-      const batch = writeBatch(db);
-
-      if(importedPlans.length+importedHours.length>200)throw new Error('1回に取り込める書類は200件までです。ファイルを分割してください。');
-      importedPlans.forEach(planDoc => {
-        const startMonth = planDoc.startMonth || planDoc.createdAt.slice(0, 7) || currentMonth;
-        const status = planDoc.status || 'final';
-        auditDocumentWrite(batch,{officeId:selectedOfficeId,book:'professional',childId,month:startMonth,operation:'Excelインポート'},null,planDoc);
-        const docId = professionalPlanDraft(planDoc,childId,selectedOfficeId,startMonth,status).id;
-        
-        batch.set(doc(db, PLAN_COL, docId), {
-          ...planDoc,
-          childId,
-          officeId: selectedOfficeId,
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-      });
-
-      importedHours.forEach(hoursDoc => {
-        const startMonth = hoursDoc.startMonth || currentMonth;
-        auditDocumentWrite(batch,{officeId:selectedOfficeId,book:'professional',childId,month:startMonth,label:'利用時間',operation:'Excelインポート'},null,hoursDoc);
-        const docId = professionalPlanDraft(hoursDoc,childId,selectedOfficeId,startMonth,'hours').id;
-        
-        batch.set(doc(db, HOURS_PLAN_COL, docId), {
-          ...hoursDoc,
-          childId,
-          officeId: selectedOfficeId,
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-      });
-
-      await batch.commit();
-      alert('一括インポートが正常に完了しました！');
-      setIsImportOpen(false);
-      
-      await fetchAvailableMonths();
-      await fetchData();
-      onReload?.();
-    } catch (e: any) {
-      console.error(e);
-      alert(`インポートデータの保存中にエラーが発生しました: ${e.message || String(e)}`);
-    } finally {
-      setIsLoading(false);
-    }
+  const [importMessage,setImportMessage]=useState('');
+  const handleImportComplete = async (importedPlans:ProfessionalPlanDoc[],importedHours:ServiceHoursPlan[],overwrite:boolean) => {
+    if(!childId||!documentAccess.writable)throw new Error('編集権を確認してから取り込んでください。');
+    await autoSaver.current!.flushAll();
+    const targets=[...importedPlans.map(plan=>professionalPlanDraft(plan,childId,selectedOfficeId,plan.startMonth||currentMonth,plan.status||'final')),
+      ...importedHours.map(plan=>professionalPlanDraft(plan,childId,selectedOfficeId,plan.startMonth||currentMonth,'hours'))];
+    const result=await documentAccess.track(saveProfessionalPlanImport(targets,overwrite,documentAccess.verify));
+    setImportMessage('登録 '+result.saved+'件／既存のため登録しなかった書類 '+result.skipped+'件');
+    setIsImportOpen(false);
+    await fetchAvailableMonths();await fetchData();onReload?.();
   };
 
   // ---- plan更新ヘルパー ----
@@ -670,6 +634,40 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
     finally{setAddingMonth(false);}
   };
 
+  const prepareContentCopy=async()=>{
+    if(!childId||activeTab==='hours'||showArchived||copyingContent||!documentAccess.writable)return;
+    const requested=scope,sourceMonth=draftCopySourceMonth(activeTab,currentMonth);
+    setCopyingContent(true);setContentCopyError('');
+    try{
+      const snapshot=await getDocs(query(collection(db,PLAN_COL),where('childId','==',childId),where('officeId','==',selectedOfficeId),where('status','==','draft')));
+      if(activeScope.current!==requested)return;
+      const sources=snapshot.docs.map(record=>({...record.data(),id:record.id} as ProfessionalPlanDoc&{officeId:string})).filter(record=>!record.archived&&(record.startMonth||record.createdAt?.slice(0,7))===sourceMonth);
+      if(!sources.length)throw new Error(sourceMonth+'の案がありません。');
+      const preferred=primaryVariantIndex(sources),selected=sources.find(record=>(record.variantIndex||0)===preferred)!;
+      setContentCopy({scope:requested,sourceMonth,sources,selected:selected.id!,target:{...(plan||{...defaultPlan(childId),createdAt:currentMonth+'-01'}),startMonth:currentMonth,status:activeTab,variantIndex}});
+    }catch(error){if(activeScope.current===requested)setContentCopyError(error instanceof Error?error.message:'コピー元を取得できませんでした。');}
+    finally{setCopyingContent(false);}
+  };
+  const confirmContentCopy=async()=>{
+    if(!contentCopy||copyingContent||activeScope.current!==contentCopy.scope)return;
+    const request=contentCopy,source=request.sources.find(record=>record.id===request.selected);if(!source)return;
+    setCopyingContent(true);setContentCopyError('');
+    try{
+      await autoSaver.current!.flushAll();
+      const copied=await documentAccess.track(saveDraftContentCopy(source,request.target,selectedOfficeId,async tx=>{
+        if(activeScope.current!==request.scope)throw new Error('表示中の書類が変わりました。');
+        await documentAccess.verify(tx);
+      }));
+      if(activeScope.current!==request.scope)return;
+      const value=professionalPlanDraft(copied,childId!,selectedOfficeId,currentMonth,activeTab as 'final'|'draft');
+      autoSaver.current!.loaded(request.scope,value);loadedScope.current=request.scope;
+      setPlan(copied);setAutoStatus('saved');setContentCopy(null);
+      setImportMessage(request.sourceMonth+'の案の内容を'+(activeTab==='final'?'本案':'今月の案')+'へコピーしました。');
+      await fetchAvailableMonths();onReload?.();
+    }catch(error){if(activeScope.current===request.scope)setContentCopyError(error instanceof Error?error.message:'コピーできませんでした。');}
+    finally{setCopyingContent(false);}
+  };
+
   const monthOptions = Array.from(new Set([...availableMonths.filter(month=>showArchived?archivedMonths.includes(month):!periodArchiveMap[month]),currentMonth]))
     .sort((a,b)=>b.localeCompare(a)).map(month=>({value:month,label:month.split('-')[0]+'年'+Number(month.split('-')[1])+'月'}));
   if(!showArchived)monthOptions.push({value:'add',label:'＋ 月を追加'});
@@ -709,6 +707,8 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
             利用時間
           </button>
         </div>
+        {activeTab!=='hours'&&!showArchived&&<button type="button" disabled={copyingContent||!documentAccess.writable} onClick={()=>void prepareContentCopy()} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50"><Copy size={17}/>{copyingContent?'確認中…':activeTab==='final'?'案からコピー':'先月の案からコピー'}</button>}
+        {contentCopyError&&!contentCopy&&<p role="alert" className="w-full text-sm text-rose-700">{contentCopyError}</p>}
         {variantOptions.length>1&&<DropdownSelect label="同月の書類を選択" value={String(variantIndex)} options={variantOptions.map(index=>({value:String(index),label:(activeTab==='final'?'本案':activeTab==='draft'?'案':'利用時間')+professionalVariantSuffix(index)+(!showArchived&&index===primaryIndex?'（メイン）':'')}))} onChange={value=>{explicitVariantScope.current=selectionScope;setVariantIndex(Number(value));}}/>}
         {!showArchived&&variantOptions.length>1&&(variantIndex===primaryIndex?<span className="inline-flex items-center gap-1 text-xs font-semibold text-primary"><CheckCircle2 size={16}/>メイン</span>:<button type="button" disabled={isSaving} onClick={()=>void setCurrentAsPrimary()} className="min-h-10 rounded-xl border border-slate-200 px-3 text-sm text-slate-700 disabled:opacity-50">メインに設定</button>)}
         {isPeriodStatusMatch&&<div className="ml-auto"><InlineDateEditor key={childId+'_'+selectedOfficeId+'_'+currentMonth+'_'+activeTab+'_'+variantIndex} label={activeTab==='draft'?'作成年月日':'開始年月日'} value={dateStr} onChange={value=>{if(activeTab==='hours')setHoursPlan(previous=>previous?{...previous,effectiveStartDate:value}:previous);else update('createdAt',value);}}/></div>}
@@ -721,10 +721,12 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   return (
     <DocumentReviewProvider key={scope} notes={activeTab==='hours'?hoursPlan?.reviewNotes:plan?.reviewNotes} canReview={reviewAccount.taskRole==='manager'&&documentAccess.writable&&!showArchived} beforeReview={()=>autoSaver.current!.flushAll().then(()=>{})} onChange={notes=>{if(reviewAccount.taskRole!=='manager'||!documentAccess.writable||showArchived)return;if(activeTab==='hours')setHoursPlan(previous=>previous?{...previous,reviewNotes:notes}:previous);else setPlan(previous=>previous?{...previous,reviewNotes:notes}:previous);}}>
     <div id="prof-plan-print" className="max-w-6xl mx-auto flex flex-col gap-6 pb-24 animate-fade-in">
+      {importMessage&&<p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800 print:hidden">{importMessage}</p>}
       {showArchived&&<div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-3 text-sm font-semibold text-amber-900 print:hidden"><span className="flex items-center gap-2"><Archive size={18}/>アーカイブ表示中</span><button type="button" onClick={()=>setShowArchived(false)} className="min-h-10 rounded-xl border border-amber-300 bg-white px-3 text-sm">通常表示に戻る</button></div>}
       {documentActionError&&<p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700 print:hidden">{documentActionError}</p>}
       {archiveDialog&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4"><section role="dialog" aria-modal="true" aria-labelledby="archive-documents-title" className="max-h-[90dvh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"><h2 id="archive-documents-title" className="text-lg font-bold">{currentMonth}：{archiveDialog.archive?'アーカイブする書類':'アーカイブを解除する書類'}</h2><p className="text-sm text-slate-500">選択した書類だけを変更します。</p><div className="space-y-2">{archiveDialog.items.map(item=><label key={item.collection+'/'+item.id} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 text-sm"><input type="checkbox" disabled={isSaving} checked={archiveDialog.selected.includes(item.collection+'/'+item.id)} onChange={event=>setArchiveDialog(previous=>previous?{...previous,selected:event.target.checked?[...previous.selected,item.collection+'/'+item.id]:previous.selected.filter(key=>key!==item.collection+'/'+item.id)}:previous)}/><DocumentIcon type="professional"/>{item.label}</label>)}</div>{!archiveDialog.items.length&&<p className="text-sm text-slate-500">対象の書類がありません。</p>}<div className="space-y-3">{documentActionError&&<p role="alert" className="text-sm text-rose-600">{documentActionError}</p>}<div className="flex justify-end gap-3"><button type="button" disabled={isSaving} onClick={()=>setArchiveDialog(null)} className="min-h-10 rounded-xl border px-4 text-sm">キャンセル</button><button type="button" disabled={isSaving||!archiveDialog.selected.length} onClick={()=>void confirmArchive()} className="min-h-10 rounded-xl bg-primary px-4 text-sm text-white disabled:opacity-40">{isSaving?'変更中…':'選択した'+archiveDialog.selected.length+'件を'+(archiveDialog.archive?'アーカイブ':'解除')}</button></div></div></section></ViewportModal>}
 
+      {contentCopy&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4"><section role="dialog" aria-modal="true" aria-labelledby="copy-draft-title" className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl"><h2 id="copy-draft-title" className="text-lg font-bold">{activeTab==='final'?'案から本案へコピー':'先月の案からコピー'}</h2><p className="text-sm text-slate-600">{contentCopy.sourceMonth}の案の支援目標・支援内容などで、表示中の{activeTab==='final'?'本案':'案'}の内容を置き換えます。開始日・作成日・署名は変更しません。</p>{hasProfessionalPlanContent(contentCopy.target)&&<p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">すでに入力済みの内容があります。上書きしてよろしいですか？</p>}<DropdownSelect label="コピー元の案" showSelectedLabel value={contentCopy.selected} options={contentCopy.sources.map(record=>({value:record.id!,label:contentCopy.sourceMonth+' 案'+professionalVariantSuffix(record.variantIndex)+(record.isPrimary?'（メイン）':'')}))} onChange={selected=>{if(!copyingContent)setContentCopy(previous=>previous?{...previous,selected}:previous);}}/>{contentCopyError&&<p role="alert" className="text-sm text-rose-700">{contentCopyError}</p>}<div className="flex justify-end gap-3"><button type="button" disabled={copyingContent} onClick={()=>setContentCopy(null)} className="min-h-10 rounded-xl border px-4 text-sm">キャンセル</button><button type="button" disabled={copyingContent} onClick={()=>void confirmContentCopy()} className="min-h-10 rounded-xl bg-primary px-4 text-sm text-white disabled:opacity-50">{copyingContent?'コピー中…':hasProfessionalPlanContent(contentCopy.target)?'上書きしてコピー':'内容をコピーする'}</button></div></section></ViewportModal>}
       {addMonthOpen&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4" onKeyDown={event=>{if(event.key==='Escape'&&!addingMonth)setAddMonthOpen(false);}}>
         <form role="dialog" aria-modal="true" aria-labelledby="add-month-title" onSubmit={event=>{event.preventDefault();void confirmAddMonth();}} className="max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
           <h2 id="add-month-title" className="text-lg font-bold">対象月を追加</h2>

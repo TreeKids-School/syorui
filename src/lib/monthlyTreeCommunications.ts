@@ -1,6 +1,6 @@
 import type {TableReadMeter} from './tableReadUsage';
 import {measureRead,markReadReuse} from './readDiagnostics';
-import {collection, documentId, getDocsFromServer, query, where, type QueryDocumentSnapshot, type DocumentData} from 'firebase/firestore';
+import {collection, documentId, getDocsFromServer, query, where, type QueryDocumentSnapshot, type DocumentData} from './clinicalFirestore';
 import {auth, db} from './firebase';
 
 type TreeSnapshot={docs:QueryDocumentSnapshot<DocumentData>[];empty:boolean;forEach:(callback:(doc:QueryDocumentSnapshot<DocumentData>)=>void)=>void};

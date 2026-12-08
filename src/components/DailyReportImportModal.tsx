@@ -9,7 +9,7 @@ import {
 import * as XLSX from 'xlsx';
 import { 
   collection, query, where, getDocs, getDoc, doc, writeBatch as firestoreWriteBatch, serverTimestamp 
-} from 'firebase/firestore';
+} from '../lib/clinicalFirestore';
 import { db } from '../lib/firebase';
 import type { Child } from '../data/mockData';
 import { parseGoalsText, formatStructuredGoals } from '../lib/utils';
@@ -1144,7 +1144,7 @@ export const DailyReportImportModal: React.FC<DailyReportImportModalProps> = ({
     try {
       let currentBatch = writeBatch(db);
       let opCount = 0;
-      const MAX_BATCH_OPS = 250; // Firestoreの上限は500件。余裕を持って250件ごとに分割コミット
+      const MAX_BATCH_OPS = 25; // Firestoreの上限は500件。余裕を持って250件ごとに分割コミット
 
       const addBatchOp = async (fn: (b: any) => void) => {
         fn(currentBatch);

@@ -1,47 +1,28 @@
-import {doc,runTransaction,serverTimestamp,type Transaction} from 'firebase/firestore';
+import {doc,type Transaction} from './clinicalFirestore';
+import {clinicalRuntime} from './clinicalFirestore';
 import {db} from './firebase';
-import {excelExportOfficePriority} from './excelExportOfficeScope';
-import {collectOfficeFuturePlans} from './supportFuturePlans';
-import {collectOfficeTreeTexts} from './deferredTreeCommunications';
-import {supportDateKey} from './supportOfficeAttendance';
 import type {FuturePlanConflict} from './futurePlanConflicts';
+import {supportDateKey} from './supportOfficeAttendance';
 const normalize=(value:unknown)=>typeof value==='string'?value.replace(/\r\n?/g,'\n').trim():'';
-
-/** 明示選択した1項目・1日・1児童だけを統一。他の項目や児童は送信しない。 */
-export async function unifyFuturePlan(conflict:FuturePlanConflict,source:'document'|'journal',child:{id?:string;offices?:string[]},records:{id:string;expected:string}[],verify:(tx:Transaction)=>Promise<void>,audit:(tx:Transaction)=>void){
+/** Explicit choice updates the canonical field only; legacy copies are evidence. */
+export async function unifyFuturePlan(conflict:FuturePlanConflict,source:'document'|'journal',child:{id?:string;offices?:string[]},records:{id:string;expected:string}[],verify:(tx:Transaction)=>Promise<void>,audit:(tx:Transaction)=>void,expectedRevision?:number,documentBases:Map<string,unknown>=new Map()){
   const day=conflict.date.match(/^(\d+)月(\d+)日$/);
-  if(!day||Number(day[1])!==Number(conflict.month.slice(5))||!records.length||!normalize(conflict.documentPlan)||!normalize(conflict.journalPlan))throw new Error('対象日・比較する内容を確認できません。');
-  const date=conflict.month+'-'+day[2].padStart(2,'0');
-  if(new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||child.id!==conflict.childId)throw new Error('対象の児童・日付を確認できません。');
-  const ids=[date,conflict.officeId+'_'+date];
-  const reportRefs=ids.map(id=>doc(db,'reports',id));
-  const treeRefs=ids.map(id=>doc(db,'children',conflict.childId,'app_categories','書類管理','tree_communications',id));
-  const ownRefs=records.map(record=>doc(db,'daily_reports',record.id));
-  const chosen=source==='document'?conflict.documentPlan:conflict.journalPlan;
-  const isTree=conflict.field==='treeCommunication',label=isTree?'ツリー通信':'予定';
-  await runTransaction(db,async tx=>{
+  if(!day||Number(day[1])!==Number(conflict.month.slice(5))||child.id!==conflict.childId||!records.length)throw new Error('児童・事業所・日付を確認できません。');
+  const date=conflict.month+'-'+day[2].padStart(2,'0'),scope={officeId:conflict.officeId,childId:conflict.childId,date};
+  const chosen=source==='document'?conflict.documentPlan:conflict.journalPlan,isTree=conflict.field==='treeCommunication';
+  const bases=new Map(documentBases);
+  const relatedOperations:any[]=isTree?[]:records.map(record=>({method:'update',ref:doc(db,'daily_reports',record.id),data:{'content.futurePlanResolution':{source,documentPlan:chosen,journalPlan:chosen}},...(bases.has('daily_reports/'+record.id)?{documentBase:bases.get('daily_reports/'+record.id)}:{})}));
+  // verify is read-only. Stage audit writes alongside the related row state,
+  // rather than writing them before the gateway has completed its reads.
+  audit({set:(ref:any,data:any,options?:any)=>relatedOperations.push({method:'set',ref,data,options}),update:(ref:any,data:any)=>relatedOperations.push({method:'update',ref,data}),delete:(ref:any)=>relatedOperations.push({method:'delete',ref})} as unknown as Transaction);
+  const result=await clinicalRuntime.saveShared(scope,{[isTree?'body':'futurePlan']:chosen},expectedRevision??clinicalRuntime.baseRevision(scope),async(tx:Transaction)=>{
     await verify(tx);
-    const snapshots=await Promise.all([...reportRefs,...treeRefs,...ownRefs].map(ref=>tx.get(ref)));
-    const accepted=(snapshot:typeof snapshots[number])=>{const data=snapshot.data();return !!data&&(!data.date||supportDateKey(data.date,conflict.month)===conflict.date)&&excelExportOfficePriority(data,snapshot.id,child,conflict.officeId,conflict.month)>0;};
-    const reports=snapshots.slice(0,2).filter(snapshot=>{const data=snapshot.data(),result=data?.results?.[conflict.childId];return accepted(snapshot)&&result&&(!(result.officeId||result.office)||excelExportOfficePriority(result,snapshot.id,child,conflict.officeId,conflict.month)>0);});
-    const trees=snapshots.slice(2,4).filter(accepted);
-    const journal=(isTree?collectOfficeTreeTexts:collectOfficeFuturePlans)(reports.map(s=>({id:s.id,data:s.data()})),trees.map(s=>({id:s.id,data:s.data()})),child,conflict.officeId,conflict.month,new Set([conflict.date]));
-    if(normalize(journal[conflict.date])!==conflict.journalPlan)throw new Error('日誌の'+label+'が更新されています。再取得して選び直してください。');
-    snapshots.slice(4).forEach((snapshot,index)=>{
-      const data=snapshot.data();
-      const value=isTree?(data?.content?.externalInfo||data?.externalInfo):data?.content?.futurePlan;
-      if(!data||data.childId!==conflict.childId||!excelExportOfficePriority(data,snapshot.id,child,conflict.officeId,conflict.month)||data.planMonth!==conflict.month||supportDateKey(data.date,conflict.month)!==conflict.date||normalize(value)!==normalize(records[index].expected))throw new Error('書類の'+label+'が更新されています。再取得して選び直してください。');
-    });
-    const resolution={source,documentPlan:chosen,journalPlan:chosen};
-    ownRefs.forEach(ref=>tx.update(ref,isTree?{'content.externalInfo':chosen,externalInfo:chosen,updatedAt:serverTimestamp()}:{'content.futurePlan':chosen,'content.futurePlanResolution':resolution,updatedAt:serverTimestamp()}));
-    for(const snapshot of reports)tx.update(snapshot.ref,isTree?{[`results.${conflict.childId}.D`]:chosen}:{[`results.${conflict.childId}.futurePlan`]:chosen,[`results.${conflict.childId}.future_plan`]:chosen});
-    const treePatch=isTree?{tree_comm_text:chosen}:{future_plan:chosen,futurePlan:chosen};
-    for(const snapshot of trees)tx.update(snapshot.ref,treePatch);
-    // 事業所付きの共有先も揃え、別事業所の旧形式データは変更しない。
-    const canonical=snapshots[3];
-    if(canonical.exists()&&!accepted(canonical))throw new Error('共有先の事業所が一致しません。');
-    if(!canonical.exists())tx.set(treeRefs[1],{officeId:conflict.officeId,childId:conflict.childId,date,...treePatch});
-    audit(tx);
-  });
+    for(const record of records){const snapshot=await tx.get(doc(db,'daily_reports',record.id)),data=snapshot.data();
+      if(!data||data.childId!==scope.childId||data.officeId!==scope.officeId||supportDateKey(data.date,conflict.month)!==conflict.date)throw new Error('保存先が一致しません。');
+      const canonical=clinicalRuntime.record(scope),actual=canonical?(isTree?canonical.fields.body:canonical.fields.futurePlan):isTree?(data.content?.externalInfo||data.externalInfo):data.content?.futurePlan;
+      if(normalize(actual)!==normalize(record.expected))throw new Error('比較元が更新されています。再確認してください。');
+    }
+  },relatedOperations);
+  for(const operation of relatedOperations){const handle=bases.get(operation.ref.path);if(handle&&documentBases.get(operation.ref.path)===handle)documentBases.set(operation.ref.path,clinicalRuntime.advanceDocumentBase(handle,result));}
   return chosen;
 }

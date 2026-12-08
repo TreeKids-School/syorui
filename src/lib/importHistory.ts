@@ -1,4 +1,4 @@
-import { doc, serverTimestamp, type Firestore, type WriteBatch } from 'firebase/firestore';
+import { doc, serverTimestamp, type Firestore, type WriteBatch } from './clinicalFirestore';
 import { db } from './firebase';
 
 export interface PlanGoalSnapshot {
@@ -51,7 +51,7 @@ export interface ImportHistoryAction {
 export async function performUndo(action: ImportHistoryAction, writeBatch:(database:Firestore)=>WriteBatch): Promise<void> {
   let currentBatch = writeBatch(db);
   let opCount = 0;
-  const MAX_BATCH_OPS = 250;
+  const MAX_BATCH_OPS = 25;
 
   const addBatchOp = async (fn: (b: any) => void) => {
     fn(currentBatch);
@@ -167,7 +167,7 @@ export async function performUndo(action: ImportHistoryAction, writeBatch:(datab
 export async function performRedo(action: ImportHistoryAction, writeBatch:(database:Firestore)=>WriteBatch): Promise<void> {
   let currentBatch = writeBatch(db);
   let opCount = 0;
-  const MAX_BATCH_OPS = 250;
+  const MAX_BATCH_OPS = 25;
 
   const addBatchOp = async (fn: (b: any) => void) => {
     fn(currentBatch);

@@ -31,8 +31,8 @@ assert.equal(audit.auditHistoryCategory({book:'implementation',changes:[{field:'
 assert.equal(audit.auditHistoryCategory({operation:'今月を完了',changes:[{field:'月次の完了状態'}]}),'content');
 console.log('PASS: current and legacy adoption-only logs separated, mixed clinical edits and professional archives retained in document history');
 const React=require('react');let navigated='',closed=0,settingsOpened=0;
-const context={tasks,notifications:tasks,loading:false,error:'',openSettings:()=>settingsOpened++};
-const {AccountTaskList}=load('src/components/AccountTaskList.tsx',{'react':{...React,useContext:()=>context},'react-router-dom':{useNavigate:()=>href=>navigated=href},'./AccountTasksProvider':{AccountTasksContext:{}},'./DocumentIcon':{DocumentIcon:()=>null},'./ui/menuStyles':{menuActionClass:'menu-action'}});
+const context={futureConflicts:[],tasks,notifications:tasks,loading:false,error:'',openSettings:()=>settingsOpened++};
+const {AccountTaskList}=load('src/components/AccountTaskList.tsx',{'react':{...React,useContext:()=>context},'react-router-dom':{useNavigate:()=>href=>navigated=href},'./AccountTasksProvider':{AccountTasksContext:{}},'./DocumentIcon':{DocumentIcon:()=>null},'../lib/documentRoutes':load('src/lib/documentRoutes.ts',{'./summaryChildOrder':{japanDateKey:()=> '2026-12-03'}}),'./ui/menuStyles':{menuActionClass:'menu-action'}});
 const buttons=[];function visit(node){if(!node||typeof node!=='object')return;if(node.type==='button')buttons.push(node);React.Children.forEach(node.props?.children,visit);}
 visit(AccountTaskList({notificationsOnly:true,close:()=>closed++}));buttons[0].props.onClick();assert.equal(settingsOpened,1);buttons[1].props.onClick();assert.equal(navigated,tasks[0].href);assert.equal(closed,2);
 console.log('PASS: notification settings first and task button closes dropdown then navigates to guarded route');

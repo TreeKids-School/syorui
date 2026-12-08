@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';import fs from 'node:fs';import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),ts=require('typescript');
-function load(path,imports={}){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]||require(id));return exports;}
+function load(path,imports={}){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]||(id.endsWith('clinicalFirestore')?imports['firebase/firestore']:undefined)||require(id));return exports;}
 const {createTableReadMeter,tableReadTotals}=load('src/lib/tableReadUsage.ts');
 let clock=1000;const first=createTableReadMeter('office-a','2026-11',()=>clock),other=createTableReadMeter('office-b','2026-11',()=>clock);
 const docs={docs:[{}, {}, {}],metadata:{fromCache:false}};assert.equal(await first.measure('日報',Promise.resolve(docs)),docs);

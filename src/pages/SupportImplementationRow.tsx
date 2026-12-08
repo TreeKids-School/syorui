@@ -1,3 +1,4 @@
+import {SUPPORT_CONTENT_OPTIONS,orderedSupportContent} from '../lib/supportContentOptions';
 import {ReviewTextArea} from '../components/DocumentReview';
 import {buildSingleDayTreeCommunicationCopy} from '../lib/treeCommunicationCopy';
 import React, { useRef, useEffect, useState } from 'react';
@@ -12,13 +13,7 @@ import {
 } from 'lucide-react';
 import type { DailyReport } from '../types/supportPlan';
 
-const SUPPORT_CONTENT_OPTIONS = [
-  '①認知・行動',
-  '②運動・感覚',
-  '③言語・コミュニケーション',
-  '④健康・生活',
-  '⑤人間関係・社会性'
-];
+
 
 export const SupportImplementationRow = React.memo(({ 
   row, idx, supportGoals, isNewsletterCollapsed, isEditingDate, onEditDate, onFinishEditDate,
@@ -49,23 +44,6 @@ export const SupportImplementationRow = React.memo(({
   const [dateMonth,setDateMonth]=useState('');
   const [dateDay,setDateDay]=useState('');
   useEffect(()=>{if(isEditingDate){setDateMonth(row.date.match(/(\d+)月/)?.[1]||'');setDateDay(row.date.match(/(\d+)日/)?.[1]||'');}},[isEditingDate,row.date]);
-  const resultRef = useRef<HTMLTextAreaElement>(null);
-  const futureRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    if (resultRef.current) {
-      resultRef.current.style.height = 'auto';
-      resultRef.current.style.height = `${resultRef.current.scrollHeight}px`;
-    }
-  }, [row.content.resultInfo]);
-
-  useEffect(() => {
-    if (futureRef.current) {
-      futureRef.current.style.height = 'auto';
-      futureRef.current.style.height = `${futureRef.current.scrollHeight}px`;
-    }
-  }, [row.content.futurePlan]);
-
   // textareaの上でスクロール（ホイール）したときに、親のメインコンテナをスクロールさせるヘルパー
   const handleTextAreaWheel = (e: React.WheelEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
@@ -118,6 +96,11 @@ export const SupportImplementationRow = React.memo(({
 
   return (
     <div
+      data-support-record
+      data-archived={row.archived?'true':'false'}
+      data-result-verified={row.content.isVerified?'true':'false'}
+      data-support-chosen={row.content.supportContent?.length?'true':'false'}
+      data-future-filled={row.content.futurePlan?.trim()?'true':'false'}
       className={`border-b border-slate-300 ${row.archived ? 'opacity-40 bg-slate-100 print:hidden' : 'print:table-row'}
       flex flex-col gap-4 p-4 md:table-row md:p-0 print:p-0 relative transition-colors duration-200 ${
         isSelected 
@@ -213,7 +196,7 @@ export const SupportImplementationRow = React.memo(({
 
       {/* ツリー通信 */}
       <div
-        className={`p-0 md:p-3 border-r border-slate-300 align-top relative group transition-all duration-300
+        className={`scroll-mt-28 p-0 md:p-3 border-r border-slate-300 align-top relative group transition-all duration-300
           ${isNewsletterCollapsed ? 'hidden md:table-cell md:w-[50px] md:min-w-[50px]' : 'w-full flex flex-col md:table-cell'}
           bg-white border-2 border-primary/20 shadow-md md:border-0 md:bg-primary/5 md:shadow-none rounded-xl md:rounded-none print:hidden`}
         style={{ touchAction: 'pan-y' }}
@@ -243,7 +226,8 @@ export const SupportImplementationRow = React.memo(({
 
       {/* 療育内容 */}
       <div
-        className="p-0 md:p-1 border-r border-slate-300 align-top w-full md:w-[170px] bg-slate-50/50 md:bg-transparent rounded-xl md:rounded-none print:rounded-none flex flex-col md:table-cell print:table-cell"
+        data-support-field="supportContent"
+        className="scroll-mt-28 p-0 md:p-1 border-r border-slate-300 align-top w-full md:w-[170px] bg-slate-50/50 md:bg-transparent rounded-xl md:rounded-none print:rounded-none flex flex-col md:table-cell print:table-cell"
         style={{ touchAction: 'pan-y' }}
       >
         <div className="md:hidden print:hidden text-[11px] font-bold text-slate-500 bg-slate-200/50 px-3 py-1.5 border-b border-slate-200">療育内容</div>
@@ -268,7 +252,7 @@ export const SupportImplementationRow = React.memo(({
           </div>
         </div>
         <div className="hidden print:flex flex-col gap-0.5 p-1">
-          {(row.content.supportContent || []).map((opt: string) => (
+          {orderedSupportContent(row.content.supportContent || []).map((opt: string) => (
             <div key={opt} className="print:text-[15px] print:text-black print:leading-snug font-medium border-l-2 border-primary print:border-l-0 pl-1 print:pl-0">
               {opt}
             </div>
@@ -278,6 +262,7 @@ export const SupportImplementationRow = React.memo(({
 
       {/* 療育を行った結果 */}
       <div
+        data-support-field="resultInfo"
         className={`p-0 md:p-3 border-r border-slate-300 relative group/result w-full transition-colors duration-300 rounded-xl md:rounded-none print:rounded-none flex flex-col md:table-cell print:table-cell
           ${row.content.isVerified ? 'bg-emerald-50/50' : 'bg-slate-50/30 md:bg-transparent border border-slate-200 md:border-0 shadow-sm md:shadow-none'}`}
         style={{ touchAction: 'pan-y' }}
@@ -287,17 +272,12 @@ export const SupportImplementationRow = React.memo(({
         
         <div className="p-4 md:p-1">
           <ReviewTextArea reviewField={'days:'+(row.id||row.localKey||row.date)+':resultInfo'}
-            ref={resultRef}
+            autoSize
             className="w-full text-sm md:text-sm min-h-[80px] md:min-h-[100px] outline-none bg-transparent resize-none print:hidden pb-10 overflow-y-hidden leading-relaxed"
             style={{ touchAction: 'pan-y' }}
             value={row.content.resultInfo}
             placeholder="結果を入力してください..."
             onWheel={handleTextAreaWheel}
-            onInput={(e) => {
-              const el = e.currentTarget;
-              el.style.height = 'auto';
-              el.style.height = `${el.scrollHeight}px`;
-            }}
             onChange={e => {
               updateRowContent(idx, 'resultInfo', e.target.value);
               if (row.content.isVerified) updateRowContent(idx, 'isVerified', false);
@@ -348,23 +328,19 @@ export const SupportImplementationRow = React.memo(({
 
       {/* 今後の予定 */}
       <div
-        className="p-0 md:p-3 border-r border-slate-300 relative group/plan w-full rounded-xl md:rounded-none print:rounded-none bg-slate-50/30 md:bg-transparent border border-slate-200 md:border-0 shadow-sm md:shadow-none flex flex-col md:table-cell print:table-cell"
+        data-support-field="futurePlan"
+        className="scroll-mt-28 p-0 md:p-3 border-r border-slate-300 relative group/plan w-full rounded-xl md:rounded-none print:rounded-none bg-slate-50/30 md:bg-transparent border border-slate-200 md:border-0 shadow-sm md:shadow-none flex flex-col md:table-cell print:table-cell"
         style={{ touchAction: 'pan-y' }}
       >
         <div className="md:hidden print:hidden text-[11px] font-bold text-slate-500 bg-slate-200/50 px-3 py-1.5 border-b border-slate-200">今後の予定</div>
         <div className="p-4 md:p-1">
           <ReviewTextArea reviewField={'days:'+(row.id||row.localKey||row.date)+':futurePlan'}
-            ref={futureRef}
+            autoSize
             className="w-full text-sm md:text-sm min-h-[60px] md:min-h-[80px] outline-none bg-transparent resize-none print:hidden pb-10 overflow-y-hidden leading-relaxed"
             style={{ touchAction: 'pan-y' }}
             value={row.content.futurePlan}
             placeholder="今後の予定を入力してください..."
             onWheel={handleTextAreaWheel}
-            onInput={(e) => {
-              const el = e.currentTarget;
-              el.style.height = 'auto';
-              el.style.height = `${el.scrollHeight}px`;
-            }}
             onChange={e => updateRowContent(idx, 'futurePlan', e.target.value)}
           />
           <div className={`absolute bottom-3 right-4 md:bottom-1 md:right-2 text-[10px] md:text-[8px] font-bold transition-all duration-200 print:hidden pointer-events-none

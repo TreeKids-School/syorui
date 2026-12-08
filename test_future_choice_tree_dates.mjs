@@ -31,3 +31,9 @@ result=checkTreeDates([{date:'11月9日'}],{'11月9日':memo},[],[{id:'home_2026
 result=checkTreeDates([{date:'11月9日'}],{'11月9日':other},[report('2026-11-13',[{tag:'【学習】',text:other}],{officeId:'other'})],[],ctx);assert.equal(result[0].status,'unconfirmed','other offices never supply evidence');
 result=checkTreeDates([{date:'11月9日'}],{'11月9日':'がんばりました'},[report('2026-11-09',[{tag:'【学習】',text:'がんばりました'}])],[],ctx);assert.equal(result[0].status,'unconfirmed','generic short phrases do not prove a date');
 console.log('PASS: persisted explicit reference choice, re-conflict after changes, immutable journal source, stale selection rejection, swapped memo evidence, duplicates, technical date mismatch, office isolation and insufficient-evidence handling');
+
+const canonicalSources=conflicts.legacySourcePlans(sources,context.month,date=>date==='2026-11-09');
+assert.deepEqual(canonicalSources,{});assert.equal(conflicts.futurePlanConflicts([{...row,content:{futurePlan:'自分が入力中の予定'}}],canonicalSources,context).length,0);
+assert.equal(conflicts.futurePlanConflicts([row],conflicts.legacySourcePlans(sources,context.month,()=>false),context).length,1);
+assert.deepEqual(conflicts.legacySourcePlans({'11月9日':'旧比較','11月13日':'未確定の比較','12月1日':'他月'},context.month,date=>date==='2026-11-09'),{'11月13日':'未確定の比較'});
+console.log('PASS: canonical days use revision conflicts rather than reporting the user’s own draft as a legacy source disagreement; unresolved legacy disagreements remain visible');

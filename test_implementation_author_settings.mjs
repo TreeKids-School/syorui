@@ -8,7 +8,7 @@ const react={useState(initial){const index=stateIndex++;if(!(index in states))st
 const writes=[],applied=[];let closed=0;
 const existing={implementationCreator:'旧作成者',implementationYear:'8',implementationMonth:'11',implementationDay:'30',otherSetting:'保持'};
 const imports={react,'../lib/documentAudit':{auditDocumentWrite(){}},'firebase/firestore':{serverTimestamp:()=>'<timestamp>',writeBatch:()=>({set:(...args)=>writes.push(args),commit:async()=>{}})},'../lib/monthlySettings':{getMonthlySettings:async()=>({exists:()=>true,data:()=>existing}),monthlySettingsRef:(officeId,month)=>officeId+'_'+month},'../lib/readError':{describeReadError:error=>error.message},'./ViewportModal':{ViewportModal:'Modal'},'./SettingsGroup':{SettingsGroup:'Group',settingsRowClass:'row'}};
-const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/components/ImplementationAuthorSettings.tsx','utf8'),{compilerOptions:{module:1,target:9,jsx:4}}).outputText,{exports,Date,require:id=>imports[id]||require(id)});
+const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/components/ImplementationAuthorSettings.tsx','utf8'),{compilerOptions:{module:1,target:9,jsx:4}}).outputText,{exports,Date,require:id=>imports[id]||(id.endsWith('clinicalFirestore')?imports['firebase/firestore']:undefined)||require(id)});
 const props={officeId:'home',officeName:'事業所H',month:'2026-11',onSaved:value=>applied.push(value),onClose:()=>closed++};
 const render=()=>{stateIndex=0;refIndex=0;return exports.ImplementationAuthorSettings(props);};
 render();first=false;effects.forEach(effect=>effect());await Promise.resolve();

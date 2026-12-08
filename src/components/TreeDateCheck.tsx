@@ -1,13 +1,14 @@
-import {useEffect,useRef,useState} from 'react';
-import {CalendarSearch,X} from 'lucide-react';
+import {forwardRef,useEffect,useImperativeHandle,useRef,useState} from 'react';
+import {X} from 'lucide-react';
 import {ViewportModal} from './ViewportModal';
 import type {TreeDateCheck as Result} from '../lib/treeDateCheck';
-export function TreeDateCheck({scope,onCheck}:{scope:string;onCheck:()=>Promise<Result[]>}){
+export type TreeDateCheckHandle={check:()=>void};
+export const TreeDateCheck=forwardRef<TreeDateCheckHandle,{scope:string;onCheck:()=>Promise<Result[]>}>(function TreeDateCheck({scope,onCheck},ref){
   const [open,setOpen]=useState(false),[results,setResults]=useState<Result[]>([]),[loading,setLoading]=useState(false),[error,setError]=useState('');
   const activeScope=useRef(scope),generation=useRef(0);activeScope.current=scope;
   useEffect(()=>{activeScope.current=scope;setOpen(false);setResults([]);setError('');setLoading(false);return()=>{activeScope.current='';generation.current++;};},[scope]);
   const check=async()=>{if(loading)return;const ticket=++generation.current;setOpen(true);setLoading(true);setError('');try{const next=await onCheck();if(activeScope.current===scope&&ticket===generation.current)setResults(next);}catch(error){if(activeScope.current===scope&&ticket===generation.current)setError(error instanceof Error?error.message:'照合できませんでした。');}finally{if(activeScope.current===scope&&ticket===generation.current)setLoading(false);}};
-  const suspicious=results.filter(row=>['date-mismatch','suspected'].includes(row.status)).length;
-  return <><button type="button" onClick={()=>void check()} disabled={loading} className="mb-4 inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm print:hidden"><CalendarSearch size={18}/>{loading?'照合中…':'通信の日付を照合'}{suspicious>0&&<span className="text-amber-700">要確認 {suspicious}日</span>}</button>
+  useImperativeHandle(ref,()=>({check:()=>void check()}));
+  return <>
     {open&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4"><section role="dialog" aria-modal="true" aria-labelledby="tree-date-check-title" className="flex max-h-[85dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"><header className="flex items-center justify-between border-b p-5"><h2 id="tree-date-check-title" className="font-bold">ツリー通信の日付の照合</h2><button type="button" aria-label="日付の照合を閉じる" onClick={()=>setOpen(false)} className="min-h-10 min-w-10 rounded-xl hover:bg-slate-100"><X size={18} className="mx-auto"/></button></header><div className="space-y-4 overflow-y-auto p-5"><p className="text-sm text-slate-600">対象児童の当月の取得済み記録で照合します。一致しても日付の正しさを保証するものではなく、不一致でも自動で日付・本文を変更しません。</p>{loading?<p role="status">照合中…</p>:error?<p role="alert" className="text-sm text-rose-700">{error}</p>:results.length?results.map(row=><section key={row.date} className={'rounded-xl border p-4 '+(['suspected','date-mismatch'].includes(row.status)?'border-amber-300 bg-amber-50':'border-slate-200')}><h3 className="text-sm font-bold">{row.date} · {row.status==='date-mismatch'?'取得元の日付が不一致':row.status==='suspected'?'日付ずれの疑い':row.status==='matched'?'同日の記録と一致':'判定材料が不足'}</h3><p className="mt-2 text-sm">{row.reason}</p>{row.sourceDates.length>0&&<p className="mt-2 text-sm">データ内の日付：{row.sourceDates.join('、')}</p>}{row.otherDates.length>0&&<p className="mt-2 text-sm">一致した別日の記録：{row.otherDates.join('、')}</p>}{row.duplicateDates.length>0&&<p className="mt-2 text-sm">同じ本文がある日：{row.duplicateDates.join('、')}</p>}</section>):<p className="text-sm text-slate-500">照合対象の記録がありません。</p>}</div></section></ViewportModal>}</>;
-}
+});

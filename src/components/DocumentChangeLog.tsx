@@ -2,7 +2,7 @@ import {useNavigate} from 'react-router-dom';
 import {auditDocumentRoute} from '../lib/auditDocumentRoute';
 import {readAuditPage} from '../lib/auditRead';
 import {useEffect,useRef,useState} from 'react';
-import type {DocumentData,QueryDocumentSnapshot} from 'firebase/firestore';
+import type {DocumentData,QueryDocumentSnapshot} from '../lib/clinicalFirestore';
 import {Clock,X} from 'lucide-react';
 import {ViewportModal} from './ViewportModal';
 import {DropdownSelect} from './ui/DropdownSelect';

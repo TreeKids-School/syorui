@@ -5,7 +5,7 @@ import {dropdownPosition} from '../../lib/dropdownPosition';
 import {menuSurfaceClass,menuTriggerClass} from './menuStyles';
 
 /** 通知など、選択項目を持たない内容を操作位置の近くへ表示する。 */
-type DropdownPanelProps={label:string;onOpen?:()=>void;itemCount?:number;preferredHeight?:number;contained?:boolean;mobileBottom?:boolean;icon?:ReactNode;triggerContent?:ReactNode;variant?:'icon'|'content'|'stacked';children:ReactNode|((close:()=>void)=>ReactNode)};
+type DropdownPanelProps={label:string;onOpen?:()=>void;itemCount?:number;preferredHeight?:number;contained?:boolean;mobileBottom?:boolean;icon?:ReactNode;triggerContent?:ReactNode;variant?:'icon'|'content'|'stacked'|'caption';children:ReactNode|((close:()=>void)=>ReactNode)};
 export function DropdownPanel({label,onOpen,itemCount=4,preferredHeight,contained=false,mobileBottom=false,icon,triggerContent,variant='icon',children}:DropdownPanelProps) {
   const id=useId(),trigger=useRef<HTMLButtonElement>(null),panel=useRef<HTMLDivElement>(null),keyboard=useRef(false);
   const [position,setPosition]=useState<ReturnType<typeof dropdownPosition>|null>(null);
@@ -25,7 +25,7 @@ export function DropdownPanel({label,onOpen,itemCount=4,preferredHeight,containe
     document.addEventListener('pointerdown',outside);window.addEventListener('keydown',escape);window.addEventListener('resize',reposition);window.addEventListener('scroll',scroll,true);visual?.addEventListener('resize',reposition);visual?.addEventListener('scroll',reposition);
     return()=>{document.removeEventListener('pointerdown',outside);window.removeEventListener('keydown',escape);window.removeEventListener('resize',reposition);window.removeEventListener('scroll',scroll,true);visual?.removeEventListener('resize',reposition);visual?.removeEventListener('scroll',reposition);};
   },[position]);
-  const triggerClass=variant==='stacked'?'inline-flex min-h-13 min-w-0 flex-col items-center justify-center rounded-xl border border-transparent px-0.5 py-1 text-sm leading-5 text-slate-700 hover:border-slate-200 hover:bg-white focus-visible:outline-2 focus-visible:outline-primary':variant==='content'?'inline-flex min-h-10 items-center rounded-xl px-1 py-0.5 text-sm text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-primary':menuTriggerClass.replace('px-3','px-2')+' h-10 w-10 shrink-0';
+  const triggerClass=variant==='caption'?'inline-flex min-h-4 min-w-0 items-center rounded px-1 text-[10px] leading-3 text-slate-400 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-primary':variant==='stacked'?'inline-flex min-h-13 min-w-0 flex-col items-center justify-center rounded-xl border border-transparent px-0.5 py-1 text-sm leading-5 text-slate-700 hover:border-slate-200 hover:bg-white focus-visible:outline-2 focus-visible:outline-primary':variant==='content'?'inline-flex min-h-10 items-center rounded-xl px-1 py-0.5 text-sm text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-primary':menuTriggerClass.replace('px-3','px-2')+' h-10 w-10 shrink-0';
   return <>
     <button ref={trigger} type="button" title={label} aria-label={label} aria-haspopup="dialog" aria-expanded={!!position} aria-controls={position?id:undefined} className={triggerClass} onClick={event=>{
       if(position){setPosition(null);return;}

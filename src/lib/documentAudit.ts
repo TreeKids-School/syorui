@@ -1,4 +1,4 @@
-import {collection,doc,serverTimestamp} from 'firebase/firestore';
+import {collection,doc,serverTimestamp} from './clinicalFirestore';
 import {auth,db} from './firebase';
 import {auditEntryId,auditScopes,describeDocumentChanges,auditHistoryCategory} from './documentAuditModel';
 import type {AuditBook,AuditChange} from './documentAuditModel';

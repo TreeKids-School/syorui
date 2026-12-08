@@ -1,5 +1,5 @@
 import {useEffect,useMemo,useSyncExternalStore} from 'react';
-import {doc,getDocFromServer,setDoc} from 'firebase/firestore';
+import {doc,getDocFromServer,setDoc} from '../lib/clinicalFirestore';
 import {auth,db} from '../lib/firebase';
 import {measureRead} from '../lib/readDiagnostics';
 import {createAccountSummaryOrderStore} from '../lib/accountSummaryOrderModel';

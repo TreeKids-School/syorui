@@ -1,6 +1,6 @@
-import {collection,documentId,getDocs,limit,orderBy,query,startAfter} from 'firebase/firestore';
-import {where} from 'firebase/firestore';
-import type {DocumentData,QueryDocumentSnapshot,QuerySnapshot} from 'firebase/firestore';
+import {collection,documentId,getDocs,limit,orderBy,query,startAfter} from './clinicalFirestore';
+import {where} from './clinicalFirestore';
+import type {DocumentData,QueryDocumentSnapshot,QuerySnapshot} from './clinicalFirestore';
 import {auth,db} from './firebase';
 import {measureRead,markReadReuse} from './readDiagnostics';
 const pending=new Map<string,Promise<QuerySnapshot<DocumentData>>>();

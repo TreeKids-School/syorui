@@ -27,7 +27,7 @@ import {
   serverTimestamp,
   collection,
   getDocsFromServer as firestoregetDocs
-} from 'firebase/firestore';
+} from '../lib/clinicalFirestore';
 const getDocs=measureReads('強行シート',firestoregetDocs);
 const getDoc=measureReads('強行シート',firestoregetDoc);
 

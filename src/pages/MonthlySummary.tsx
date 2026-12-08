@@ -1,4 +1,8 @@
 import {FuturePlanConflictNotice} from '../components/FuturePlanConflictNotice';
+import {clinicalRuntime} from '../lib/clinicalFirestore';
+import {clinicalRefreshMatches} from '../lib/clinicalRefreshScope';
+import {useFuturePlanTaskSharing} from '../hooks/useFuturePlanTaskSharing';
+import {futurePlanTaskScope} from '../lib/sharedFuturePlanTasks';
 import {getSynchronizedDocs} from '../lib/synchronizedQuery';
 import {resolveSummaryMonth,readSummaryMonth,rememberSummaryMonth} from '../lib/summaryMonthNavigation';
 import {futurePlanConflicts,treeCommunicationConflicts} from '../lib/futurePlanConflicts';
@@ -37,7 +41,7 @@ import {HeaderAccountActions} from '../components/HeaderAccountActions';
 import {DropdownSelect} from '../components/ui/DropdownSelect';
 import {ViewportModal} from '../components/ViewportModal';
 import { ChildDocumentMenu } from '../components/ChildDocumentMenu';
-import {summarizeStaffWritingDays} from '../lib/staffWritingSummary';
+import {summarizeStaffWritingDays,staffDistributionWritingCounts} from '../lib/staffWritingSummary';
 import { SummaryTableLayout } from '../components/SummaryTableLayout';
 import type { SummaryTableOrientation } from '../components/SummaryTableLayout';
 import { distributeStaffWorkload, applyStaffDistribution } from '../lib/distributeStaffWorkload';
@@ -89,7 +93,7 @@ import {
   type Query,
   serverTimestamp,
   writeBatch
-} from 'firebase/firestore';
+} from '../lib/clinicalFirestore';
 import { db, auth } from '../lib/firebase';
 import type { Child } from '../data/mockData';
 import { MonthlyResultImportModal } from '../components/MonthlyResultImportModal';
@@ -142,6 +146,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   offices 
 }) => {
   const navigate = useNavigate();
+  const refreshClinical=React.useRef<()=>void>(()=>{});
+
   const [searchParams,setSearchParams]=useSearchParams();
   const authorShortcut=searchParams.get('settings')==='implementation-author';
   const childrenData = useMemo(() => allChildrenData.filter(child => !child.archived), [allChildrenData]);
@@ -153,6 +159,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   // 対象月 (YYYY-MM)
   const accountId=auth.currentUser?.uid||'';
   const currentMonth=resolveSummaryMonth(searchParams.get('month'),readSummaryMonth(accountId,selectedOfficeId));
+  useEffect(()=>{const refresh=(event:Event)=>{const scope=(event as CustomEvent).detail?.scope;if(clinicalRefreshMatches(scope,selectedOfficeId,currentMonth))refreshClinical.current();};window.addEventListener('clinical-refresh',refresh);return()=>window.removeEventListener('clinical-refresh',refresh);},[selectedOfficeId,currentMonth]);
   const setCurrentMonth=(month:string)=>setSearchParams(previous=>{const next=new URLSearchParams(previous);next.set('month',month);return next;},{replace:true});
   useEffect(()=>{
     rememberSummaryMonth(accountId,selectedOfficeId,currentMonth);
@@ -451,6 +458,10 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     for(const childId of new Set([...Object.keys(before),...Object.keys(after)]))if(before[childId]!==after[childId])appendDocumentAudit(batch,{officeId:selectedOfficeId,book:'implementation',childId,month:currentMonth,operation:'担当者の変更'},[{field:'担当スタッフ',action:after[childId]?'変更':'解除'}]);
   };
   const updateStaffAssignment = useCallback(async (childId: string, staffId: string | null) => {
+    if(isSavingStaffAssignments||staffAssignmentLoadedScope!==`${selectedOfficeId}_${currentMonth}`)return;
+    const scope=`${selectedOfficeId}_${currentMonth}`;
+    setIsSavingStaffAssignments(true);
+    setStaffActionError('');
     const newAssignments = { ...assignedStaffMap };
     if (staffId) {
       newAssignments[childId] = staffId;
@@ -465,8 +476,11 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       const batch=writeBatch(db);batch.set(assignDocRef,{assignments:newAssignments,updatedAt:serverTimestamp()},{mergeFields:['assignments','updatedAt']});logStaffAssignments(batch,assignedStaffMap,newAssignments);await batch.commit();notifyAccountTasksChanged(selectedOfficeId);
     } catch (e) {
       console.error("Failed to save staff assignments:", e);
+      if(adoptionScope.current===scope){setAssignedStaffMap(assignedStaffMap);setStaffActionError('担当スタッフを保存できませんでした。もう一度お試しください。');}
+    } finally {
+      setIsSavingStaffAssignments(false);
     }
-  }, [assignedStaffMap, selectedOfficeId, currentMonth]);
+  }, [assignedStaffMap, selectedOfficeId, currentMonth,isSavingStaffAssignments,staffAssignmentLoadedScope]);
 
   const deferredTree=useRef(createDeferredTreeReader(getMonthlyTreeCommunications));
   const copyGoals=useRef<{key:string;value:ReturnType<typeof loadCopySupportGoals>}|null>(null);
@@ -480,13 +494,14 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     await Promise.all(childrenData.map(async (child) => {
       if (!child.id) return;
       
-      let childTexts = mergedData.treeCommTexts[child.id] || {};
+      let childTexts = {...mergedData.treeCommTexts[child.id],...clinicalRuntime.fieldMap(selectedOfficeId,child.id,currentMonth,'body')};
       const childReports = mergedData.dailyReports[child.id] || {};
       const adoptedDates=new Set([...(selectedDaysMap[child.id]||[])].map(day=>monthNum+'月'+day+'日'));
       const attendance=new Set(Object.entries(mergedData.attendance[child.id]||{}).filter(([,entry])=>entry.officeId===selectedOfficeId&&!entry.isAbsent&&!entry.isWaitlist).map(([date])=>date));
       const needed=[...adoptedDates].filter(date=>attendance.has(date)&&!(childReports[date]?.archived!==true&&childReports[date]?.content?.resultInfo?.trim()));
       if(needed.length){const records=await deferredTree.current.load(child.id,selectedOfficeId,currentMonth,treeRequestDates(currentMonth,needed));if(adoptionScope.current!==scope)throw new Error('対象月または事業所が変わりました。');childTexts={...childTexts,...collectOfficeTreeTexts(tableTreeSources.current.scope===scope?tableTreeSources.current.records:[],records,child,selectedOfficeId,currentMonth,attendance)};loadedTexts[child.id]=childTexts;loadedFutures[child.id]=collectOfficeFuturePlans(tableTreeSources.current.scope===scope?tableTreeSources.current.records:[],records,child,selectedOfficeId,currentMonth,attendance);}
-      const sourceRows=Object.entries(childReports).map(([date,report])=>({...report,date,content:{...report.content,externalInfo:childTexts[date]||report.content?.externalInfo||''}}));
+      childTexts={...childTexts,...clinicalRuntime.fieldMap(selectedOfficeId,child.id,currentMonth,'body')};
+      const sourceRows=Object.entries(childReports).map(([date,report])=>({...report,date,content:{...report.content,externalInfo:childTexts[date]??report.content?.externalInfo??''}}));
       const childRowsText=adoptedTreeCommunications(currentMonth,sourceRows,childTexts,attendance,adoptedDates,true).map(item=>'- '+item.date+': '+item.text);
 
       if (childRowsText.length > 0) {
@@ -1019,17 +1034,10 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   const assignedOnlyToggles=isMobile&&(!staffFilterReady||!!ownStaffId)?[{label:'担当児童のみ表示',checked:effectiveStaffFilter==='mine',onChange:(checked:boolean)=>setStaffFilter(checked?'mine':'all')}]:[];
   const sortedChildren=useMemo(()=>effectiveStaffFilter!=='all'&&!staffFilterReady?[]:filterZeroAttendanceChildren(filterSummaryStaff(orderedChildren,assignedStaffMap,effectiveStaffFilter,ownStaffId),childAttendanceStats,summarySettings.hideZeroAttendance),[orderedChildren,assignedStaffMap,effectiveStaffFilter,ownStaffId,staffFilterReady,summarySettings.hideZeroAttendance,childAttendanceStats]);
 
-  // 割り振り用の記入数。採用日や表の必要日数そのものは変更しない。
-  const childAdoptedDayCounts = useMemo(() => Object.fromEntries(childrenData.filter(child => child.id).map(child => {
-    const counts = countSummaryAttendance([...(selectedDaysMap[child.id!] || [])], monthNum, selectedOfficeId, mergedData.attendance[child.id!],
-      day => summarySettings.individualDaysOfWeek.includes(new Date(year, month - 1, day).getDay()));
-    return [child.id!, counts];
-  })), [childrenData, selectedDaysMap, mergedData.attendance, monthNum, selectedOfficeId, year, month, summarySettings.individualDaysOfWeek]);
-  const individualOnlyChildren = useMemo(() => Object.entries(childAdoptedDayCounts)
-    .filter(([, counts]) => counts.totalCount > 0 && counts.nonIndividualCount === 0).map(([id]) => id), [childAdoptedDayCounts]);
-  const childWritingDays = useMemo(() => Object.fromEntries(Object.entries(childAdoptedDayCounts).map(([id, counts]) =>
-    [id, counts.nonIndividualCount === 0 ? 0 : excludeIndividualWritingDays ? counts.nonIndividualCount : counts.totalCount]
-  )), [childAdoptedDayCounts, excludeIndividualWritingDays]);
+  // 選択済み日ではなく表の採用数（目標数）を使い、日付未選択でも割り振る。
+  const distributionCounts=useMemo(()=>staffDistributionWritingCounts(childAttendanceStats,excludeIndividualWritingDays),[childAttendanceStats,excludeIndividualWritingDays]);
+  const childWritingDays=distributionCounts.days;
+  const individualOnlyChildren=distributionCounts.individualOnlyChildren;
 
   const staffWritingSummary = useMemo(() => summarizeStaffWritingDays(childAttendanceStats, assignedStaffMap), [childAttendanceStats, assignedStaffMap]);
   const staffWritingRows = useMemo(() => [
@@ -1482,6 +1490,17 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     }
   };
 
+  refreshClinical.current=()=>{void fetchData();};
+  const sharedFutureTasks=useFuturePlanTaskSharing(allChildrenData.flatMap(child=>{
+    if(!child.id)return [];
+    const entries=mergedData.attendance[child.id]||{};
+    const attendance=new Set(Object.keys(entries).filter(date=>entries[date].officeId===selectedOfficeId&&!entries[date].isAbsent&&!entries[date].isWaitlist));
+    return [futurePlanTaskScope({officeId:selectedOfficeId,month:currentMonth,childId:child.id,childName:child.fullName,
+      staffIdHint:assignedStaffMap[child.id]||'',attendance,
+      adoptedDates:child.archived?[]:[...(savedSelectedDaysMap[child.id]||[])].map(day=>monthNum+'月'+day+'日'),
+      rows:Object.values(mergedData.dailyReports[child.id]||{}).flatMap(report=>report.sourceRecords||[report]),futures:mergedData.treeCommFutures[child.id]||{}})];
+  }),!isLoading&&!monthlyReadError&&!isSavingAdoptions&&!isSavingStaffAssignments&&tableTreeSources.current.scope===adoptionScope.current&&staffAssignmentLoadedScope===adoptionScope.current);
+
   if (monthlyReadError) return <div role="alert" className="mx-auto mt-8 max-w-xl space-y-4 rounded-2xl border border-rose-200 bg-rose-50 p-6 text-rose-900">
     <h2 className="font-bold">実施状況を読み込めませんでした</h2><TableReadUsage loading={isLoading} report={tableReadReport?.officeId===selectedOfficeId&&tableReadReport.month===currentMonth?tableReadReport:null}/><p className="text-sm leading-relaxed">{monthlyReadError}</p>
     <button type="button" disabled={isLoading} onClick={() => void fetchData()} className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm disabled:opacity-50">再試行</button>
@@ -1489,6 +1508,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
   return (
     <div className="flex flex-col h-full gap-3">
+      {sharedFutureTasks.error&&<div role="alert" className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">{sharedFutureTasks.error}<button type="button" onClick={sharedFutureTasks.retry} className="min-h-10 rounded-xl border border-amber-200 bg-white px-3">再試行</button></div>}
       {mobileHeaderSlot&&createPortal(<div className="flex min-h-11 items-center gap-2 pb-2">
         <button type="button" aria-label="児童一覧に戻る" onClick={()=>navigate('/')} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"><ArrowLeft size={20}/></button>
         <h2 className="min-w-0 flex-1 text-sm font-bold text-slate-800">月間支援実施状況一覧</h2>
@@ -2141,7 +2161,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-800">担当者を割り振り</h3>
-                  <p className="text-xs text-slate-500">専門的を書く日数を均等に割り振ります</p>
+                  <p className="text-xs text-slate-500">採用数をもとに、専門的を書く日数を均等に割り振ります</p>
                 </div>
               </div>
               <button 
@@ -2160,7 +2180,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                   割り振りの基準
                 </div>
                 <p className="leading-relaxed text-[11px] text-blue-800">
-                  記入日数の差を2日以内に収めつつ、過去3か月と同じ児童の担当をなるべく避け、最近の担当ほど重ならないように割り振ります。児童ごとの担当は1人にまとめます。
+                  採用日の選択前でも、表の採用数の目標をもとに割り振れます。記入日数の差を2日以内に収めつつ、過去3か月と同じ児童の担当をなるべく避け、最近の担当ほど重ならないように割り振ります。児童ごとの担当は1人にまとめます。
                 </p>
               </div>
 
@@ -2273,7 +2293,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
               {/* 当月の必要日数サマリー */}
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs">
-                <span className="text-slate-600">当月の専門的を書く日数（{excludeIndividualWritingDays ? '個別療育を除く採用日数' : '採用日数'}）</span>
+                <span className="text-slate-600">当月の予定記入数（{excludeIndividualWritingDays ? '個別療育を除く採用目標数' : '採用目標数'}）</span>
                 <span className="font-bold text-sm text-slate-800">
                   {childrenData.reduce((sum, c) => sum + (c.id ? (childWritingDays[c.id] ?? 0) : 0), 0)} 日分
                   <span className="text-[11px] font-normal text-slate-500 ml-1.5">

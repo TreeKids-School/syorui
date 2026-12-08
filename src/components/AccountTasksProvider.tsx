@@ -1,7 +1,7 @@
 import type {FuturePlanConflict} from '../lib/futurePlanConflicts';
 import {createContext,useCallback,useContext,useEffect,useMemo,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
-import {collection,doc,getDocFromServer,getDocsFromServer,setDoc} from 'firebase/firestore';
+import {collection,doc,getDocFromServer,getDocsFromServer,setDoc} from '../lib/clinicalFirestore';
 import {auth,db} from '../lib/firebase';
 import {measureRead} from '../lib/readDiagnostics';
 import {describeReadError} from '../lib/readError';

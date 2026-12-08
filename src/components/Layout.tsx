@@ -1,4 +1,6 @@
 import {APP_VERSION} from '../lib/appVersion';
+import {ClinicalSaveConflicts} from './ClinicalSaveConflicts';
+import {clinicalRuntime} from '../lib/clinicalFirestore';
 import React, { useEffect, useState } from 'react';
 import type {SummaryChildOrder} from '../lib/summaryChildOrder';
 import {japanDateKey} from '../lib/summaryChildOrder';
@@ -15,6 +17,7 @@ export const Layout: React.FC<LayoutProps> = ({
   childrenData, 
   selectedOfficeId
 }) => {
+  clinicalRuntime.setOffice(selectedOfficeId);
   const [childOrder, setChildOrder] = useState<SummaryChildOrder>('today');
   const [visibleMobileChildren, setVisibleMobileChildren] = useState<{scope: string; ids: string[]} | null>(null);
   const location = useLocation();
@@ -31,7 +34,8 @@ export const Layout: React.FC<LayoutProps> = ({
 
   return (
     <div className="flex h-[100dvh] overflow-hidden relative">
-      <span aria-label={'バージョン '+APP_VERSION} className="pointer-events-none absolute right-5 top-0 z-10 text-[10px] leading-3 tabular-nums text-slate-400 print:hidden">{APP_VERSION}</span>
+      <ClinicalSaveConflicts/>
+      <div className="absolute right-5 top-0 z-40 flex max-w-[calc(100%-24px)] items-center gap-2 print:hidden"><div id="summary-read-usage-slot" className="min-w-0"/><span aria-label={'バージョン '+APP_VERSION} className="pointer-events-none shrink-0 text-[10px] leading-3 tabular-nums text-slate-400">{APP_VERSION}</span></div>
       <main
         className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative`}
       >

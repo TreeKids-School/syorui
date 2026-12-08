@@ -1,0 +1,29 @@
+import {useMemo,useState} from 'react';
+import * as XLSX from 'xlsx';
+import {parseProfessionalWorkbook,type ProfessionalImportOptions} from '../lib/professionalPlanImport';
+import {professionalImportReviewSheets,professionalImportReviewOptions} from '../lib/professionalImportReview';
+import {ViewportModal} from './ViewportModal';
+import {DropdownSelect} from './ui/DropdownSelect';
+
+export function ProfessionalWorkbookReview({workbook,childId,options={},onConfirm,onClose}:{workbook:XLSX.WorkBook;childId:string;options?:ProfessionalImportOptions;onConfirm:(result:ReturnType<typeof parseProfessionalWorkbook>,options:ProfessionalImportOptions)=>void;onClose:()=>void}){
+  const [sheets,setSheets]=useState(()=>professionalImportReviewSheets(workbook,options)),[active,setActive]=useState(()=>Math.max(0,sheets.findIndex(sheet=>sheet.enabled&&!sheet.month))),[error,setError]=useState('');
+  const selected=sheets[active];
+  const preview=useMemo(()=>{const sheet=selected&&workbook.Sheets[selected.name];if(!sheet)return null;const rows=XLSX.utils.sheet_to_json<unknown[]>(sheet,{header:1,raw:false,defval:''}).slice(0,120);return {rows,columns:Math.min(60,Math.max(1,...rows.map(row=>row.length))),merges:sheet['!merges']||[]};},[workbook,selected?.name]);
+  const changeMonth=(month:string)=>setSheets(previous=>previous.map((sheet,index)=>index===active?{...sheet,month}:sheet));
+  const ready=sheets.some(sheet=>sheet.enabled)&&sheets.every(sheet=>!sheet.enabled||sheet.canImport&&/^\d{4}-(0[1-9]|1[0-2])$/.test(sheet.month));
+  const confirm=()=>{try{const next=professionalImportReviewOptions(workbook,sheets);onConfirm(parseProfessionalWorkbook(workbook,childId,next),next);}catch(error){setError(error instanceof Error?error.message:'解析できませんでした。');}};
+  return <ViewportModal className="fixed inset-0 z-[10025] flex items-center justify-center bg-slate-900/50 p-3"><section role="dialog" aria-modal="true" aria-labelledby="workbook-review-title" className="flex max-h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+    <header className="flex items-center justify-between gap-3 border-b p-4"><h2 id="workbook-review-title" className="font-bold">シートの中身・登録月を確認</h2><button type="button" onClick={onClose} className="min-h-10 rounded-xl border px-4 text-sm">閉じる</button></header>
+    <div className="min-h-0 space-y-4 overflow-y-auto p-4"><p className="text-sm text-slate-600">取り込むシートにチェックを付けてください。開始日から登録月を候補表示します。中身を見て変更でき、選択したシートだけを登録します。まだ保存はしません。</p>
+      {sheets.length?<><DropdownSelect label="確認するシート" value={String(active)} showSelectedLabel onChange={value=>setActive(Number(value))} options={sheets.map((sheet,index)=>({value:String(index),label:sheet.name+'（'+sheet.kind+'）'+(sheet.hidden?'・Excelでは非表示':'')+(sheet.enabled&&!sheet.month?'・年月未選択':'')}))}/>
+      {selected&&<div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm"><label className="flex items-center gap-2"><input type="checkbox" checked={selected.enabled} disabled={!selected.canImport} onChange={event=>setSheets(previous=>previous.map((sheet,index)=>index===active?{...sheet,enabled:event.target.checked}:sheet))}/>このシートを取り込む</label><label className="flex items-center gap-2">登録月<input aria-label="登録月" type="month" value={selected.month} disabled={!selected.enabled||selected.kind==='利用時間'} onChange={event=>changeMonth(event.target.value)} className="min-h-10 rounded-xl border border-slate-200 bg-white px-3 disabled:opacity-60"/></label><span className="text-slate-600">元の開始日：{selected.startDate||'判定できません'}</span>{selected.hidden&&<p className="w-full text-slate-600">このシートはExcelでは非表示になっています。</p>}{selected.warning&&<p className="w-full text-amber-700">{selected.warning}</p>}</div>}
+      {preview&&<div className="max-h-[48dvh] overflow-auto rounded-xl border border-slate-200"><table aria-label="Excelシートのプレビュー" className="table-fixed border-collapse text-xs" style={{width:Math.max(900,preview.columns*42)}}><tbody>{preview.rows.map((row,r)=><tr key={r}>{Array.from({length:preview.columns},(_,c)=>{
+        const merge=preview.merges.find(range=>r>=range.s.r&&r<=range.e.r&&c>=range.s.c&&c<=range.e.c);
+        if(merge&&(r!==merge.s.r||c!==merge.s.c))return null;
+        return <td key={c} colSpan={merge?Math.min(preview.columns-1,merge.e.c)-c+1:1} rowSpan={merge?Math.min(preview.rows.length-1,merge.e.r)-r+1:1} className="h-6 whitespace-pre-wrap break-words border border-slate-200 p-1 align-top">{String(row[c]??'')}</td>;
+      })}</tr>)}</tbody></table></div>}
+      <p className="text-xs text-slate-500">プレビューは先頭120行・60列まで表示します。登録月の変更で元の開始日やExcelの内容は変更しません。</p><ul className="space-y-1 text-xs text-slate-600">{sheets.map((sheet,index)=><li key={sheet.name} className="flex items-center gap-2"><input aria-label={sheet.name+'を取り込む'} type="checkbox" disabled={!sheet.canImport} checked={sheet.enabled} onChange={event=>setSheets(previous=>previous.map((item,n)=>n===index?{...item,enabled:event.target.checked}:item))}/><button type="button" onClick={()=>setActive(index)} className="min-h-8 text-left hover:text-primary">{sheet.enabled?'✓':'—'} {sheet.name}（{sheet.kind}）{sheet.hidden?'・Excelでは非表示':''} → {sheet.enabled?sheet.month||'登録月を選択してください':'取り込まない'}</button></li>)}</ul></>:<p className="text-sm text-amber-700">確認できる計画書・利用時間シートがありません。</p>}
+      {error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}
+    </div><footer className="flex justify-end gap-3 border-t p-4"><button type="button" onClick={onClose} className="min-h-10 rounded-xl border px-4 text-sm">キャンセル</button><button type="button" disabled={!ready} onClick={confirm} className="min-h-10 rounded-xl bg-primary px-4 text-sm font-semibold text-white disabled:opacity-40">この登録月で解析する</button></footer>
+  </section></ViewportModal>;
+}

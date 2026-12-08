@@ -1,4 +1,4 @@
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc } from './clinicalFirestore';
 import { db } from './firebase';
 
 export const monthlySettingsRef = (officeId: string, month: string) => {

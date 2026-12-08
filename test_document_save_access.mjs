@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';import fs from 'node:fs';import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript'),exports={};
+new Function('exports',ts.transpileModule(fs.readFileSync('src/lib/documentSaveAccess.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports);
+const scope={officeId:'office',childId:'child'},makeRef=(office,child)=>office+'/'+child;
+let lease={name:'別端末',expiresAt:Date.now()+100_000},checked=0;
+const tx={get:async()=>({data:()=>lease})};
+await assert.rejects(exports.verifySharedDocumentSave(tx,scope,makeRef),/別端末/);
+lease=null;await exports.verifySharedDocumentSave(tx,scope,makeRef);
+const unregister=exports.registerDocumentSaveAccess('office','child','implementation',async transaction=>{assert.equal(transaction,tx);checked++;});
+await exports.verifySharedDocumentSave(tx,scope,makeRef);assert.equal(checked,1);
+const removeNew=exports.registerDocumentSaveAccess('office','child','implementation',async()=>{throw Error('current lease lost');});unregister();
+await assert.rejects(exports.verifySharedDocumentSave(tx,scope,makeRef),/current lease lost/);removeNew();
+await exports.verifySharedDocumentSave(tx,scope,makeRef);
+console.log('PASS: real boundary verifiers are used; bulk saves cannot bypass another session; stale cleanup cannot remove the newer verifier');

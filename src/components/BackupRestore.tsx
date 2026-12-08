@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { collection, getDocs, doc, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, doc, writeBatch } from '../lib/clinicalFirestore';
 import { db } from '../lib/firebase';
 import { Download, Upload, FileJson, FileSpreadsheet, Loader2, Database } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -159,7 +159,7 @@ export const BackupRestore: React.FC<{ onDataChange?: () => void }> = ({ onDataC
         count++;
         total++;
 
-        if (count >= 500) {
+        if (count >= 25) {
           await batch.commit();
           batch = writeBatch(db);
           count = 0;

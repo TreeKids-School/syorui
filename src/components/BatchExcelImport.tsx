@@ -7,7 +7,7 @@ import {
   FolderOpen, FileSpreadsheet, CheckCircle2, AlertCircle, 
   Loader2, Check, X, Info
 } from 'lucide-react';
-import { collection, query, where, getDocs as firestoregetDocs, doc, getDoc as firestoregetDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { collection, query, where, getDocs as firestoregetDocs, doc, getDoc as firestoregetDoc, writeBatch, serverTimestamp } from '../lib/clinicalFirestore';
 const getDocs=measureReads('Excel一括インポート',firestoregetDocs);
 const getDoc=measureReads('Excel一括インポート',firestoregetDoc);
 
@@ -597,7 +597,7 @@ export const BatchExcelImport: React.FC<BatchExcelImportProps> = ({
 
       let currentBatch = writeBatch(db);
       let batchOpCount = 0;
-      const MAX_BATCH_OPS = 250;
+      const MAX_BATCH_OPS = 25;
 
       const commitBatchIfNeeded = async (force: boolean = false) => {
         if (batchOpCount > 0 && (force || batchOpCount >= MAX_BATCH_OPS)) {

@@ -11,7 +11,7 @@ import {
   FolderOpen, FileSpreadsheet, CheckCircle2, AlertCircle, 
   Loader2, Check, X
 } from 'lucide-react';
-import { collection, query, where, getDocs as firestoregetDocs, doc, getDoc as firestoregetDoc, documentId } from 'firebase/firestore';
+import { collection, query, where, getDocs as firestoregetDocs, doc, getDoc as firestoregetDoc, documentId } from '../lib/clinicalFirestore';
 const getDocs=measureReads('Excel一括上書き',firestoregetDocs);
 const getDoc=measureReads('Excel一括上書き',firestoregetDoc);
 

@@ -1,6 +1,6 @@
 import type {ReviewNote} from '../lib/documentReview';
 import type {FuturePlanResolution} from '../lib/futurePlanConflicts';
-import { Timestamp } from 'firebase/firestore';
+import { Timestamp } from '../lib/clinicalFirestore';
 
 // ---- 各日の支援記録（daily_reports コレクション） ----
 export interface DailyReport {

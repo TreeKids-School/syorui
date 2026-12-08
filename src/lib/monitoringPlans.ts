@@ -1,4 +1,4 @@
-import {collection,query,where} from 'firebase/firestore';
+import {collection,query,where} from './clinicalFirestore';
 import {getSynchronizedDocs} from './synchronizedQuery';
 import {auth,db} from './firebase';
 import {measureRead,markReadReuse} from './readDiagnostics';

@@ -1,6 +1,6 @@
 import {measureReads} from './readDiagnostics';
 import {resolveStaffColor} from './staffColor';
-import {collection, doc, documentId, getDoc as firestoregetDoc, getDocs as firestoregetDocs, query, where} from 'firebase/firestore';
+import {collection, doc, documentId, getDoc as firestoregetDoc, getDocs as firestoregetDocs, query, where} from './clinicalFirestore';
 const getDocs=measureReads('児童切替・出席と担当',firestoregetDocs);
 const getDoc=measureReads('児童切替・出席と担当',firestoregetDoc);
 

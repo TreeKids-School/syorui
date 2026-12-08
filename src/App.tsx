@@ -9,7 +9,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import type { User } from 'firebase/auth';
 import { onAuthStateChanged } from 'firebase/auth';
-import { collection, getDocFromServer, doc, query } from 'firebase/firestore';
+import { collection, getDocFromServer, doc, query } from './lib/clinicalFirestore';
 import { auth, db } from './lib/firebase';
 import { Layout } from './components/Layout';
 import { ChildList } from './pages/ChildList';

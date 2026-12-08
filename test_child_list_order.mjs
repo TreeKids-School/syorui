@@ -6,7 +6,7 @@ const require=createRequire(import.meta.url);
 const ts=require('typescript');
 function load(path,imports={}) {
  const exports={};
- vm.runInNewContext(ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText,{exports,Intl,Date,require:id=>imports[id]||require(id)});
+ vm.runInNewContext(ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText,{exports,Intl,Date,require:id=>imports[id]||(id.endsWith('clinicalFirestore')?imports['firebase/firestore']:undefined)||require(id)});
  return exports;
 }
 const requests=[];

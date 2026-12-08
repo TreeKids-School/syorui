@@ -1,8 +1,15 @@
+import {supportMonthlyWorkflowStatus} from '../lib/supportMonthlyWorkflowStatus';
+import {clinicalRuntime,watchSharedClinicalMonth} from '../lib/clinicalFirestore';
+import {documentClinicalBatch} from '../lib/documentClinicalBatch';
+import {clinicalRefreshMatches} from '../lib/clinicalRefreshScope';
+import {useFuturePlanTaskSharing} from '../hooks/useFuturePlanTaskSharing';
+import {futurePlanTaskScope} from '../lib/sharedFuturePlanTasks';
+import {scrollSupportField,type SupportWorkflowField} from '../lib/scrollSupportField';
 import {unifyFuturePlan} from '../lib/unifyFuturePlan';
-import {TreeDateCheck} from '../components/TreeDateCheck';
+import {TreeDateCheck,type TreeDateCheckHandle} from '../components/TreeDateCheck';
 import {checkTreeDates} from '../lib/treeDateCheck';
 import {FuturePlanConflictNotice} from '../components/FuturePlanConflictNotice';
-import {futurePlanConflicts,treeCommunicationConflicts,futurePlanComparisonRows,resolveFuturePlanConflict,type FuturePlanConflict,type FuturePlanResolution} from '../lib/futurePlanConflicts';
+import {futurePlanConflicts,treeCommunicationConflicts,futurePlanComparisonRows,legacySourcePlans,resolveFuturePlanConflict,type FuturePlanConflict,type FuturePlanResolution} from '../lib/futurePlanConflicts';
 import {groupSupportDailyRecords,supportDateIsVisible,supportDailyUpdate} from '../lib/supportDailyRecords';
 import {DocumentReviewProvider,DocumentReviewToolbar} from '../components/DocumentReview';
 import {createDeferredTreeReader,collectOfficeTreeTexts,treeRequestDates,type TreeSourceRecord} from '../lib/deferredTreeCommunications';
@@ -55,8 +62,8 @@ import { performUndo, performRedo, type ImportHistoryAction } from '../lib/impor
 import {
   doc, getDocFromServer as firestoregetDoc, getDocsFromServer as firestoregetDocs,
   collection, query, where, documentId,
-  serverTimestamp
-} from 'firebase/firestore';
+  serverTimestamp,deleteField
+} from '../lib/clinicalFirestore';
 const getDocs=measureReads('専門的支援実施計画',firestoregetDocs);
 const getDoc=measureReads('専門的支援実施計画',firestoregetDoc);
 
@@ -86,6 +93,8 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
   const officeName = currentOffice ? currentOffice.name : 'Search';
   const { childId, month: urlMonth } = useParams<{ childId: string; month?: string }>();
   const navigate = useNavigate();
+  const refreshClinical=React.useRef<()=>void>(()=>{});
+
   const documentAccess=useDocumentAccess();
   const writeBatch=documentAccess.writeBatch;
 
@@ -98,8 +107,9 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
   }, [childId, urlMonth, navigate]);
 
   const currentMonth = urlMonth || new Date().toISOString().slice(0, 7);
+  useEffect(()=>{const refresh=(event:Event)=>{const scope=(event as CustomEvent).detail?.scope;if(clinicalRefreshMatches(scope,selectedOfficeId,currentMonth,childId))refreshClinical.current();};window.addEventListener('clinical-refresh',refresh);return()=>window.removeEventListener('clinical-refresh',refresh);},[selectedOfficeId,childId,currentMonth]);
 
-  const [monthCompletion,setMonthCompletion]=useState<{scope:string;completed:boolean}|null>(null);
+  const [monthCompletion,setMonthCompletion]=useState<{scope:string;completed:boolean;printed?:boolean}|null>(null);
   const [savingCompletion,setSavingCompletion]=useState(false),[completionError,setCompletionError]=useState('');
   const completionScope=selectedOfficeId+'_'+childId+'_'+currentMonth;
   const completionReady=monthCompletion?.scope===completionScope;
@@ -116,6 +126,8 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
   const saveQueue = React.useRef(createLatestSaveQueue());
   const assignedSaveIds = React.useRef(new Map<string, string>());
   const lastSavedDraft = React.useRef('');
+  const sharedEditingRevisions=React.useRef(new Map<string,number>());
+  const clinicalDocumentBases=React.useRef(new Map<string,unknown>());
   const saveGeneration = React.useRef(0);
   const [officeAttendanceDateKeys, setOfficeAttendanceDateKeys] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(true);
@@ -158,6 +170,10 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
   const [transferDirection,setTransferDirection]=useState<'export'|'import'|null>(null);
   const [excelImportOpen,setExcelImportOpen]=useState(false);
   const [isAuthorSettingsOpen,setIsAuthorSettingsOpen]=useState(false);
+  const treeDateCheck=React.useRef<TreeDateCheckHandle>(null);
+  const workflowTable=React.useRef<HTMLDivElement>(null);
+  const [workflowNavigationError,setWorkflowNavigationError]=useState('');
+  const navigateWorkflowField=(field:SupportWorkflowField)=>setWorkflowNavigationError(scrollSupportField(workflowTable.current,field)?'':'採用されている行がありません。採用日を確認してください。');
   const [isChangeHistoryOpen, setIsChangeHistoryOpen] = useState(false);
   const [isPrintSettingsOpen, setIsPrintSettingsOpen] = useState(false);
   const [isResultImportOpen, setIsResultImportOpen] = useState(false);
@@ -316,7 +332,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       originalExternal.current=new Map(dailySnap.docs.map((record:any)=>[record.id,record.data().content?.externalInfo||record.data().externalInfo||'']));
       originalDocumentFutures.current=new Map(dailySnap.docs.map((record:any)=>[record.id,record.data().content?.futurePlan||'']));
       const completionSnap=results[results.length-2] as any;
-      setMonthCompletion({scope,completed:completedImplementationChildren(completionSnap.exists()?completionSnap.data():null).has(childId)});
+      setMonthCompletion({scope,completed:completedImplementationChildren(completionSnap.exists()?completionSnap.data():null).has(childId),printed:completionSnap.data()?.printed?.[childId]===true});
       setCompletionError('');
       const attendanceDates = selectedChild ? officeAttendanceDates(
         [...reportSnap1.docs, ...(reportSnap2?.docs || [])].map((d: any) => ({id: d.id, data: d.data()})),
@@ -581,6 +597,10 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       loadedScope.current = scope;
       const loadedRows = [...active, ...archived].map(row => row.localKey ? row : {...row, localKey: row.id || `draft-${++nextLocalRowKey.current}`});
       auditBaseline.current = {scope, snapshot:{meta, rows:loadedRows}};
+      clinicalDocumentBases.current=new Map();
+      for(const snapshot of dailySnap.docs){const data=snapshot.data();if(!loadedRows.some(row=>row.id===snapshot.id))continue;const identity={officeId:selectedOfficeId,childId:childId!,date:String(data.date).slice(0,10)};clinicalDocumentBases.current.set(snapshot.ref.path,clinicalRuntime.acceptCleanDocument(snapshot,identity));}
+      sharedEditingRevisions.current=new Map();
+      for(const row of loadedRows){const day=supportDateKey(row.date,currentMonth)?.match(/月(\d+)日/)?.[1];if(!day)continue;const identity={officeId:selectedOfficeId,childId:childId!,date:currentMonth+'-'+day.padStart(2,'0')};clinicalRuntime.acceptCleanRead(identity);sharedEditingRevisions.current.set(identity.officeId+'~'+identity.childId+'~'+identity.date,clinicalRuntime.baseRevision(identity));}
       lastSavedDraft.current = `${scope}:${supportDraftSignature(meta, loadedRows)}`;
       setRows(loadedRows);
 
@@ -618,14 +638,12 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
     setSaveStatus('saving');
     try {
       const docId = selectedOfficeId ? `${selectedOfficeId}_${childId}_${currentMonth}` : `${childId}_${currentMonth}`;
-      const batch = writeBatch(db);
-      batch.set(doc(db, PLAN_COL, docId), {
-        ...planMeta,
-        officeId: selectedOfficeId,
-      }, { merge: true });
-
+      const batch = documentClinicalBatch(clinicalRuntime,documentAccess,sharedEditingRevisions.current,clinicalDocumentBases.current);
       const updatedRows = [...rows];
       const previousDraft=auditBaseline.current?.scope===scope?auditBaseline.current.snapshot:null;
+      const metaPatch:Record<string,unknown>={};
+      for(const field of ['goals','author','createdAt','reviewNotes','selectedProfPlanId','excludedDates'] as const)if(JSON.stringify(planMeta[field])!==JSON.stringify(previousDraft?.meta?.[field]))metaPatch[field]=planMeta[field]===undefined?deleteField():planMeta[field];
+      if(Object.keys(metaPatch).length)batch.set(doc(db,PLAN_COL,docId),{childId,month:currentMonth,officeId:selectedOfficeId,...metaPatch},{merge:true});
       const reviewOnly=!!previousDraft?.meta&&supportDraftSignature({...planMeta,reviewNotes:undefined},rows)===supportDraftSignature({...previousDraft.meta,reviewNotes:undefined},previousDraft.rows);
       const externalUpdates=new Map<string,string>();
       const futureUpdates=new Map<string,string>();
@@ -657,13 +675,16 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
           staffName: loginStaffName || row.staffId || "", // 直下に staffName も保存
           type: row.type,
           content: {...row.content,externalInfo:safeExternal},
-          externalInfo: safeExternal, // 直下に externalInfo も保存
           ...(!row.id||!baseline||baseline.archived!==row.archived?{archived:row.archived}:{}),
           officeId: selectedOfficeId,
           updatedAt: serverTimestamp(),
         };
 
         if (!row.id) {
+          // Source text shown in a virtual row is not a user edit. The shared
+          // gateway receives futurePlan only when this input actually changed.
+          delete payload.content.externalInfo;
+          if(row.content.futurePlan===(baseline?.content.futurePlan||''))delete payload.content.futurePlan;
           const key = `${scope}:${row.localKey}`;
           let id = assignedSaveIds.current.get(key);
           if (!id) { id = doc(collection(db, DAILY_COL)).id; assignedSaveIds.current.set(key, id); }
@@ -697,11 +718,11 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       }
       await batch.commit();
       invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);
+      for (const {key} of deletions) pendingRowDeletions.current.get(scope)?.delete(key);
+      if(activeScope.current!==scope)return;
+      if(activeScope.current===scope)for(const row of updatedRows){const day=supportDateKey(row.date,currentMonth)?.match(/月(\d+)日/)?.[1];if(!day)continue;const identity={officeId:selectedOfficeId,childId:childId!,date:currentMonth+'-'+day.padStart(2,'0')};sharedEditingRevisions.current.set(identity.officeId+'~'+identity.childId+'~'+identity.date,clinicalRuntime.baseRevision(identity));}
       for(const [id,text] of externalUpdates)originalExternal.current.set(id,text);
       for(const [id,text] of futureUpdates)originalDocumentFutures.current.set(id,text);
-      for (const {key} of deletions) pendingRowDeletions.current.get(scope)?.delete(key);
-
-      if (activeScope.current !== scope) return;
       const savedIds = new Map(updatedRows.filter(row => row.localKey && row.id).map(row => [row.localKey!, row.id!]));
       setRows(current => mergeSavedSupportIds(current, savedIds));
       auditBaseline.current = {scope,snapshot:{meta:planMeta,rows:updatedRows}};
@@ -737,7 +758,8 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
     const chosen=await documentAccess.track(unifyFuturePlan(conflict,source,selectedChild!,records,async tx=>{
       if(activeScope.current!==scope)throw new Error('表示中の児童・月が変わりました。');
       await documentAccess.verify(tx);
-    },tx=>appendDocumentAudit(tx,{officeId:selectedOfficeId,book:'implementation',childId:childId!,month:currentMonth},[{date:conflict.date,field:isTree?'ツリー通信の統一':'今後の予定の統一',action:source==='journal'?'業務管理日誌の内容に統一':'書類アプリの内容に統一'}])));
+    },tx=>appendDocumentAudit(tx,{officeId:selectedOfficeId,book:'implementation',childId:childId!,month:currentMonth},[{date:conflict.date,field:isTree?'ツリー通信の統一':'今後の予定の統一',action:source==='journal'?'業務管理日誌の内容に統一':'書類アプリの内容に統一'}]),sharedEditingRevisions.current.get(selectedOfficeId+'~'+childId+'~'+treeRequestDates(currentMonth,[conflict.date])[0]),clinicalDocumentBases.current));
+    if(activeScope.current===scope){const identity={officeId:selectedOfficeId,childId:childId!,date:treeRequestDates(currentMonth,[conflict.date])[0]};sharedEditingRevisions.current.set(identity.officeId+'~'+identity.childId+'~'+identity.date,clinicalRuntime.baseRevision(identity));}
     invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);
     deferredTree.current.clear();
     if(activeScope.current!==scope)return;
@@ -780,8 +802,8 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
     const scope=selectedOfficeId+'_'+childId+'_'+currentMonth;if(!childId||!selectedChild||sourceReports.current.scope!==scope)throw new Error('書類の読み込み完了後に操作してください。');
     setTreeLoading(true);setTreeError('');
     try{const requested=dates||treeRequestDates(currentMonth,officeAttendanceDateKeys);const records=await deferredTree.current.load(childId,selectedOfficeId,currentMonth,requested);if(activeScope.current!==scope)throw new Error('表示する児童または月が変わりました。');
-      const texts=collectOfficeTreeTexts(sourceReports.current.records,records,selectedChild,selectedOfficeId,currentMonth,officeAttendanceDateKeys);
-      const futures=collectOfficeFuturePlans(sourceReports.current.records,records,selectedChild,selectedOfficeId,currentMonth,officeAttendanceDateKeys);
+      const texts={...collectOfficeTreeTexts(sourceReports.current.records,records,selectedChild,selectedOfficeId,currentMonth,officeAttendanceDateKeys),...clinicalRuntime.fieldMap(selectedOfficeId,childId!,currentMonth,'body')};
+      const futures={...collectOfficeFuturePlans(sourceReports.current.records,records,selectedChild,selectedOfficeId,currentMonth,officeAttendanceDateKeys),...clinicalRuntime.fieldMap(selectedOfficeId,childId,currentMonth,'futurePlan')};
       const readTexts={...newsletters,...Object.fromEntries(requested.map(date=>[supportDateKey(date,currentMonth)!, ''])),...texts};
       setNewsletters(readTexts);setFuturePlans(previous=>({...previous,...futures}));return {texts:readTexts,futures,records};
     }catch(error){if(activeScope.current===scope)setTreeError(error instanceof Error?error.message:'ツリー通信を取得できませんでした。');throw error;}finally{if(activeScope.current===scope)setTreeLoading(false);}
@@ -938,10 +960,22 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       appendDocumentAudit(batch,{officeId:selectedOfficeId,book:'implementation',childId,month:currentMonth,documentId:selectedOfficeId+'_'+childId+'_'+currentMonth,label:'月次完了',operation:next?'今月を完了':'完了を解除'},[{field:'月次の完了状態',action:next?'完了':'未完了'}]);
       await batch.commit();
       notifyAccountTasksChanged(selectedOfficeId);
-      if(activeScope.current===scope)setMonthCompletion({scope,completed:next});
+      if(activeScope.current===scope)setMonthCompletion(previous=>({scope,completed:next,printed:previous?.scope===scope&&previous.printed===true}));
     }catch(error){if(activeScope.current===scope)setCompletionError(error instanceof Error?error.message:'完了状態を保存できませんでした。');}
     finally{setSavingCompletion(false);}
   };
+
+  const markMonthPrinted=async()=>{
+    const scope=completionScope;
+    if(!childId||!completionReady||activeScope.current!==scope)throw new Error('印刷状態の保存先を確認できません。');
+    if(monthCompletion?.printed)return;
+    const batch=writeBatch(db);
+    batch.set(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth)),{printed:{[childId]:true}},{merge:true});
+    appendDocumentAudit(batch,{officeId:selectedOfficeId,book:'implementation',childId,month:currentMonth,label:'月次作業の印刷',operation:'印刷ボタンを実行'},[{field:'印刷状態',action:'実行'}]);
+    await batch.commit();
+    if(activeScope.current===scope)setMonthCompletion(previous=>previous?.scope===scope?{...previous,printed:true}:previous);
+  };
+  const workflowStepCompletion=supportMonthlyWorkflowStatus(rows,childId||'',currentMonth,officeAttendanceDateKeys,completionReady&&monthCompletion.printed===true,isMonthCompleted);
 
   // AI単一処理
   const handleSingleAiConvert = async (idx: number) => {
@@ -995,7 +1029,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
   };
 
   // 印刷は専用の固定レイアウトとリアルタイムプレビューで行う。
-  const handlePrint = () => setIsPrintSettingsOpen(true);
+  const handlePrint = async () => {await handleSave();if(lastSavedDraft.current===activeScope.current+':'+supportDraftSignature(planMeta,rows))setIsPrintSettingsOpen(true);};
 
   const getTargetGoalsText = (): string => supportGoalText(profPlan, availableProfPlans.length === 0 ? planMeta?.goals || '' : '');
 
@@ -1229,6 +1263,38 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
 
 
 
+  refreshClinical.current=()=>{void fetchData();};
+  const refreshSharedView=React.useRef<()=>void>(()=>{});
+  refreshSharedView.current=()=>{
+    const scope=activeScope.current;
+    if(isLoading||saveStatus==='saving'||saveStatus==='error'||loadedScope.current!==scope||lastSavedDraft.current!==scope+':'+supportDraftSignature(planMeta,rows))return;
+    let changed=false;
+    const next=rows.map(row=>{
+      const day=supportDateKey(row.date,currentMonth)?.match(/月(\d+)日/)?.[1];if(!day)return row;
+      const identity={officeId:selectedOfficeId,childId:childId!,date:currentMonth+'-'+day.padStart(2,'0')},record=clinicalRuntime.record(identity);
+      if(!record)return row;
+      clinicalRuntime.acceptCleanRead(identity);
+      sharedEditingRevisions.current.set(identity.officeId+'~'+identity.childId+'~'+identity.date,clinicalRuntime.baseRevision(identity));
+      const externalInfo=record.fields.body||'',futurePlan=record.fields.futurePlan||'';
+      if(row.content.externalInfo===externalInfo&&row.content.futurePlan===futurePlan)return row;
+      changed=true;if(row.id){originalExternal.current.set(row.id,externalInfo);originalDocumentFutures.current.set(row.id,futurePlan);}
+      return {...row,content:{...row.content,externalInfo,futurePlan}};
+    });
+    if(!changed)return;
+    if(auditBaseline.current?.scope===scope)auditBaseline.current={scope,snapshot:{meta:planMeta,rows:next}};
+    lastSavedDraft.current=scope+':'+supportDraftSignature(planMeta,next);
+    setRows(next);
+  };
+  useEffect(()=>{if(!childId||!selectedOfficeId)return;const scope=activeScope.current;return watchSharedClinicalMonth(selectedOfficeId,childId,currentMonth,()=>{if(activeScope.current===scope)refreshSharedView.current();},()=>{if(activeScope.current===scope)setTreeError('共有正本の更新を確認できません。再取得してください。');});},[selectedOfficeId,childId,currentMonth]);
+  useEffect(()=>{refreshSharedView.current();},[saveStatus,isLoading]);
+  const sharedFutureTasks=useFuturePlanTaskSharing(childId&&selectedChild?[futurePlanTaskScope({
+    officeId:selectedOfficeId,month:currentMonth,childId,childName:selectedChild.fullName,rows,
+    attendance:officeAttendanceDateKeys,futures:futurePlans,
+    ...(selectedChild.archived?{adoptedDates:[]}:{}),
+  })]:[],!isLoading&&!rawError&&saveStatus!=='saving'&&saveStatus!=='error'&&loadedScope.current===activeScope.current&&lastSavedDraft.current===activeScope.current+':'+supportDraftSignature(planMeta,rows));
+
+  const legacySources=(sources:Record<string,string>)=>legacySourcePlans(sources,currentMonth,date=>!!childId&&!!clinicalRuntime.record({officeId:selectedOfficeId,childId,date}));
+
   if (isLoading || (!rawError && loadedScope.current !== activeScope.current) || (childrenData.length === 0 && !selectedChild)) {
     return (
       <div className="p-4 md:p-8 animate-pulse">
@@ -1283,6 +1349,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
   return (
     <DocumentReviewProvider key={selectedOfficeId+'_'+childId+'_'+currentMonth} notes={planMeta.reviewNotes} canReview={account.taskRole==='manager'&&documentAccess.writable} beforeReview={async()=>{const scope=activeScope.current;await handleSave();if(activeScope.current!==scope||lastSavedDraft.current!==scope+':'+latestDraft.current.signature)throw new Error('入力内容を保存してから添削してください。');}} onChange={notes=>{if(account.taskRole!=='manager'||!documentAccess.writable)return;setPlanMeta(previous=>previous?{...previous,reviewNotes:notes}:previous);}}>
     <div id="support-impl-print" className="max-w-[1400px] mx-auto flex flex-col gap-8 print:gap-4 pb-20 print:pb-0 animate-fade-in">
+      {sharedFutureTasks.error&&<div role="alert" className="print:hidden flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">{sharedFutureTasks.error}<button type="button" onClick={sharedFutureTasks.retry} className="min-h-10 rounded-xl border border-amber-200 bg-white px-3">再試行</button></div>}
       {rows.some(row => needsNewsletterReview(row, newsletters)) && <details className="order-first rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 print:hidden">
         <summary className="cursor-pointer font-semibold">ツリー通信がない保存済み記録を確認（{rows.filter(row => needsNewsletterReview(row, newsletters)).length}件）</summary>
         <p className="mt-3 text-xs leading-relaxed">通信がなくても、保存済みの療育記録は残ります。内容を確認し、不要な行だけアーカイブしてください。元の記録は残り、表の行から戻せます。</p>
@@ -1324,7 +1391,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
         <div className="flex min-w-0 items-center gap-2">
           <div className="min-w-0 flex-1"><ChildSwitcher childId={childId!} name={selectedChild.fullName} childrenData={childrenData} officeId={selectedOfficeId} current="implementation" month={currentMonth}/></div>
           <div className="w-20 shrink-0"><MonthPicker value={currentMonth} onChange={month=>navigate(`/children/${childId}/support-plan/${month}`)}/></div>
-          <SupportImplementationToolbar compact onAuthorSettings={()=>setIsAuthorSettingsOpen(true)} onPrint={handlePrint} onExport={()=>setTransferDirection('export')} onImport={()=>setTransferDirection('import')} onImportResults={()=>setIsResultImportOpen(true)} onHistory={()=>setIsChangeHistoryOpen(true)}/>
+          <SupportImplementationToolbar stepCompletion={workflowStepCompletion} onNavigateField={navigateWorkflowField} onComplete={()=>void toggleMonthCompletion()} completed={isMonthCompleted} completionDisabled={isLoading||!completionReady||savingCompletion||saveStatus==='saving'} onCheckTreeDates={()=>treeDateCheck.current?.check()} compact onAuthorSettings={()=>setIsAuthorSettingsOpen(true)} onPrint={handlePrint} onExport={()=>setTransferDirection('export')} onImport={()=>setTransferDirection('import')} onImportResults={()=>setIsResultImportOpen(true)} onHistory={()=>setIsChangeHistoryOpen(true)}/>
         </div>
       </div>,mobileHeaderSlot)}
       <div className="document-desktop-header flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white px-5 py-3 rounded-2xl border border-slate-200/80 shadow-sm shrink-0 print:hidden">
@@ -1339,7 +1406,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
         </div>
 
         <div className="w-full lg:w-auto lg:shrink-0">
-          <SupportImplementationToolbar key={`${childId}_${selectedOfficeId}_${currentMonth}`}
+          <SupportImplementationToolbar stepCompletion={workflowStepCompletion} onNavigateField={navigateWorkflowField} onComplete={()=>void toggleMonthCompletion()} completed={isMonthCompleted} completionDisabled={isLoading||!completionReady||savingCompletion||saveStatus==='saving'} onCheckTreeDates={()=>treeDateCheck.current?.check()} key={`${childId}_${selectedOfficeId}_${currentMonth}`}
             onAuthorSettings={()=>setIsAuthorSettingsOpen(true)}
             monthPicker={<MonthPicker layout="inline" value={currentMonth} onChange={month=>navigate(`/children/${childId}/support-plan/${month}`)}/>}
             onPrint={handlePrint}
@@ -1359,7 +1426,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       {excelImportOpen&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/60 p-4"><section role="dialog" aria-modal="true" aria-label="専門的支援実施計画のExcelインポート" className="flex h-[90dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white"><header className="flex justify-between border-b p-4"><h2 className="font-bold">Excelインポート</h2><button type="button" onClick={()=>setExcelImportOpen(false)} className="min-h-10 px-3">閉じる</button></header><div className="min-h-0 flex-1 overflow-y-auto p-4"><BatchExcelImport selectedOfficeId={selectedOfficeId} selectedMonth={currentMonth} childrenData={selectedChild?[selectedChild]:[]} onDataChange={()=>void fetchData()}/></div></section></ViewportModal>}
       {isAuthorSettingsOpen&&<ImplementationAuthorSettings key={selectedOfficeId+'_'+currentMonth} officeId={selectedOfficeId} officeName={officeName} month={currentMonth} onSaved={setMonthlySettings} onClose={()=>setIsAuthorSettingsOpen(false)}/>}
       {isChangeHistoryOpen && childId && <SupportChangeHistory key={`${selectedOfficeId}_${childId}_${currentMonth}`} officeId={selectedOfficeId} childId={childId} month={currentMonth} onClose={()=>setIsChangeHistoryOpen(false)} />}
-      {isPrintSettingsOpen && <SupportImplementationPrintSettings
+      {isPrintSettingsOpen && <SupportImplementationPrintSettings onPrinted={markMonthPrinted}
         key={`${childId}_${selectedOfficeId}_${currentMonth}`}
         documentData={{childName: selectedChild.fullName, officeName, month: planMeta.month,
           goals: getTargetGoalsText(),
@@ -1371,10 +1438,11 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       />}
 
 
-      <FuturePlanConflictNotice onRefresh={async()=>{const signature=activeScope.current+':'+supportDraftSignature(planMeta,rows);await handleSave();if(lastSavedDraft.current!==signature)throw new Error('入力内容の保存を確認できませんでした。');await fetchData();invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);deferredTree.current.clear();await readTreeSources();}} onResolve={chooseFuturePlan} writable={documentAccess.writable} scope={selectedOfficeId+':'+currentMonth+':'+childId} ready={!isLoading&&loadedScope.current===activeScope.current} conflicts={[...futurePlanConflicts(futurePlanComparisonRows(rows,auditBaseline.current?.snapshot.rows||[],originalDocumentFutures.current),futurePlans,{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth}),...treeCommunicationConflicts(rows.map(row=>({date:row.date,content:{externalInfo:row.id?originalExternal.current.get(row.id)||'':''}})),newsletters,{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth})]}/>
-      <TreeDateCheck scope={selectedOfficeId+':'+childId+':'+currentMonth} onCheck={async()=>{const fresh=await readTreeSources();return checkTreeDates(rows,fresh.texts,sourceReports.current.records,fresh.records,{childId:childId!,officeId:selectedOfficeId,month:currentMonth,child:selectedChild});}}/>
+      <FuturePlanConflictNotice onRefresh={async()=>{const signature=activeScope.current+':'+supportDraftSignature(planMeta,rows);await handleSave();if(lastSavedDraft.current!==signature)throw new Error('入力内容の保存を確認できませんでした。');await fetchData();invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);deferredTree.current.clear();await readTreeSources();}} onResolve={chooseFuturePlan} writable={documentAccess.writable} scope={selectedOfficeId+':'+currentMonth+':'+childId} ready={!isLoading&&loadedScope.current===activeScope.current} conflicts={[...futurePlanConflicts(futurePlanComparisonRows(rows,auditBaseline.current?.snapshot.rows||[],originalDocumentFutures.current),legacySources(futurePlans),{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth}),...treeCommunicationConflicts(rows.map(row=>({date:row.date,content:{externalInfo:row.id?originalExternal.current.get(row.id)||'':''}})),legacySources(newsletters),{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth})]}/>
+      <TreeDateCheck ref={treeDateCheck} scope={selectedOfficeId+':'+childId+':'+currentMonth} onCheck={async()=>{const fresh=await readTreeSources();return checkTreeDates(rows,fresh.texts,sourceReports.current.records,fresh.records,{childId:childId!,officeId:selectedOfficeId,month:currentMonth,child:selectedChild});}}/>
       <DocumentReviewToolbar/>
-      <div className="print:hidden"><button type="button" disabled={treeLoading||isLoading} onClick={()=>void toggleNewsletter()} aria-expanded={!isNewsletterCollapsed} className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 disabled:opacity-50">{treeLoading?'ツリー通信を取得中…':isNewsletterCollapsed?'ツリー通信を展開':'ツリー通信を折りたたむ'}</button>{treeError&&<p role="alert" className="mt-2 text-sm text-rose-600">{treeError}</p>}</div>
+      {workflowNavigationError&&<p role="alert" className="text-sm text-amber-700 print:hidden">{workflowNavigationError}</p>}
+      {treeError&&<p role="alert" className="mb-3 text-sm text-rose-600 print:hidden">{treeError}</p>}
       <div className="glass-panel p-10 print:p-4 bg-white/95">
         {/* ===== 支援目標（個別支援計画書またはExcelインポートから共有） ===== */}
         {(() => {
@@ -1573,6 +1641,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
             子要素への個別指定不要で縦スクロールを最優先に伝播させる。
             PCは実際に横幅が必要なため md: 以降で overflow-x-auto を付与する。 */}
         <div
+          ref={workflowTable}
           className="md:overflow-x-auto rounded-xl border-2 border-slate-800 shadow-xl bg-white"
           style={{
             touchAction: 'pan-y',

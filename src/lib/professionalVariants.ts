@@ -1,6 +1,6 @@
-import type {Transaction} from 'firebase/firestore';
+import type {Transaction} from './clinicalFirestore';
 import {auditDocumentWrite} from './documentAudit';
-import {doc,runTransaction,serverTimestamp} from 'firebase/firestore';
+import {doc,runTransaction,serverTimestamp} from './clinicalFirestore';
 import {db} from './firebase';
 
 type Variant={variantIndex?:number;isPrimary?:boolean;archived?:boolean};

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),ts=require('typescript');
-function load(file,imports={}){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]||require(id));return exports;}
+function load(file,imports={}){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]||(id.endsWith('clinicalFirestore')?imports['firebase/firestore']:undefined)||require(id));return exports;}
 const offices=load('src/lib/officeUtils.ts'),office=load('src/lib/excelExportOfficeScope.ts',{'./officeUtils':offices}),dates=load('src/lib/supportOfficeAttendance.ts',{'./excelExportOfficeScope':office});
 const {futurePlanConflicts,futurePlanComparisonRows}=load('src/lib/futurePlanConflicts.ts',{'./supportOfficeAttendance':dates});
 const context={officeId:'office',childId:'child',childName:'検証用',month:'2026-11'};
@@ -28,6 +28,8 @@ const sig=(_meta,rows)=>JSON.stringify(rows);
 const daily=load('src/lib/supportDailyRecords.ts',{'./supportOfficeAttendance':dates,'./excelExportOfficeScope':office});
 const contextVm={planMeta:{childId:'child',month:'2026-11'},childId:'child',selectedOfficeId:'office',currentMonth:'2026-11',loadedScope:{current:scope},activeScope:{current:scope},lastSavedDraft:{current:''},rows:[row],supportDraftSignature:sig,saveGeneration:{current:0},setSaveStatus:()=>{},db:{},PLAN_COL:'supportPlans',DAILY_COL:'daily_reports',writeBatch:()=>({set:(ref,payload)=>operations.push({ref,payload}),update:(ref,payload)=>operations.push({ref,payload}),commit:async()=>{}}),doc:(_db,...parts)=>parts.join('/'),collection:(_db,...parts)=>parts.join('/'),serverTimestamp:()=> 'server-time',auditBaseline:{current:{scope,snapshot:{meta:{},rows:[previous]}}},originalDocumentFutures:{current:new Map()},originalExternal:{current:new Map([['report','参照本文']])},isEmptyNewSupportRecord:()=>false,officeAttendanceDateKeys:new Set(['11月9日']),supportDateKey:dates.supportDateKey,loginStaffName:'検証用',supportDailyUpdate:daily.supportDailyUpdate,supportRowDeletions:()=>[],pendingRowDeletions:{current:new Map()},assignedSaveIds:{current:new Map()},describeSupportChanges:()=>[],invalidateMonthlyTreeCommunications:()=>{},setRows:()=>{},mergeSavedSupportIds:()=>{},latestDraft:{current:{scope,signature:''}},setTimeout:()=>{},console};
 const script=ts.transpileModule('var save='+arrow.getText(tree)+';save();',{compilerOptions:{target:9,module:1}}).outputText;
+contextVm.documentClinicalBatch=()=>contextVm.writeBatch();contextVm.documentAccess={};
+contextVm.clinicalDocumentBases={current:new Map()};contextVm.sharedEditingRevisions={current:new Map()};contextVm.clinicalRuntime={baseRevision:()=>0};
 await vm.runInNewContext(script,contextVm);
 assert.ok(operations.some(op=>op.ref==='daily_reports/report'));
 assert.ok(operations.every(op=>op.ref.startsWith('supportPlans/')||op.ref.startsWith('daily_reports/')));

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';import fs from 'node:fs';import {createR
 const require=createRequire(import.meta.url),ts=require('typescript');function load(path,imports={}){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync(path,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]||require(id));return exports;}
 const model=load('src/lib/documentAuditModel.ts');let serial=0,reads=0;
 const firestore={collection:(_db,...parts)=>({path:parts.join('/')}),doc:(base,id)=>({path:base.path+'/'+(id||'random'+(++serial)),id:id||'random'+serial}),serverTimestamp:()=>'<server-time>',getDoc(){reads++;throw Error('unexpected read');}};
-const audit=load('src/lib/documentAudit.ts',{'firebase/firestore':firestore,'./firebase':{db:{},auth:{currentUser:{uid:'u1',displayName:'fallback'}}},'./documentAuditModel':model});
+const audit=load('src/lib/documentAudit.ts',{'./clinicalFirestore':firestore,'./firebase':{db:{},auth:{currentUser:{uid:'u1',displayName:'fallback'}}},'./documentAuditModel':model});
 audit.setAuditActor('u1','設定の担当者','#123456');audit.setAuditChildren([{id:'child1',fullName:'テスト児童'}]);
 const operations=[],writer={set:(ref,data)=>operations.push({ref,data})};
 const context={officeId:'home',book:'implementation',childId:'child1',month:'2026-11',documentId:'r1'};

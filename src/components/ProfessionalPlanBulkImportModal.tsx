@@ -1,17 +1,19 @@
 import {professionalVariantSuffix} from '../lib/professionalPlanDraft';
+import {ProfessionalWorkbookReview} from './ProfessionalWorkbookReview';
 import {useRef,useState} from 'react';
 import * as XLSX from 'xlsx';
 import {saveProfessionalPlanImport} from '../lib/saveProfessionalPlanImport';
 import type {Child} from '../data/mockData';
-import {parseProfessionalWorkbook,type ParsedPeriodData} from '../lib/professionalPlanImport';
+import type {ParsedPeriodData,ProfessionalImportOptions} from '../lib/professionalPlanImport';
 import {resolvePlanImportChild,uniqueImportChildren,selectPlanImportFiles,allocatePlanImportTargets,planImportReadiness} from '../lib/professionalPlanBulkImport';
 import {ViewportModal} from './ViewportModal';
 import {DropdownSelect} from './ui/DropdownSelect';
 
-type Entry={path:string;childId:string;periods:Record<string,ParsedPeriodData>;error:string;enabled:boolean;confirmed:boolean;warnings?:string[];result?:string;done?:boolean};
+type Entry={path:string;childId:string;periods:Record<string,ParsedPeriodData>;error:string;enabled:boolean;confirmed:boolean;warnings?:string[];result?:string;done?:boolean;workbook?:XLSX.WorkBook;reviewOptions?:ProfessionalImportOptions};
 export function ProfessionalPlanBulkImportModal({childrenData,officeId,officeName,onClose}:{childrenData:Child[];officeId:string;officeName:string;onClose:()=>void}){
   const [entries,setEntries]=useState<Entry[]>([]),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[overwrite,setOverwrite]=useState(false);
   const [includeSubfolders,setIncludeSubfolders]=useState(false),[excludedSubfolders,setExcludedSubfolders]=useState(0);
+  const [reviewIndex,setReviewIndex]=useState<number|null>(null);
   const chosenFiles=useRef<File[]>([]),rowElements=useRef(new Map<number,HTMLTableRowElement>());
   const children=uniqueImportChildren(childrenData);
   const files=useRef<HTMLInputElement>(null),folder=useRef<HTMLInputElement>(null);
@@ -27,12 +29,11 @@ export function ProfessionalPlanBulkImportModal({childrenData,officeId,officeNam
       try{
         const workbook=XLSX.read(await file.arrayBuffer(),{type:'array'});
         const matching=resolvePlanImportChild(path,workbook,children),childId=matching.childId;
-        const parsed=parseProfessionalWorkbook(workbook,childId);
-        next.push({path,childId,periods:parsed.periods,warnings:[...matching.warnings,...parsed.logs.filter(log=>/エラー|警告|推測|フォールバック/.test(log))],error:'',enabled:true,confirmed:false});
+        next.push({path,childId,workbook,periods:{},warnings:matching.warnings,error:'',enabled:false,confirmed:false});
       }catch(error){next.push({path,childId:'',periods:{},error:error instanceof Error?error.message:'解析できませんでした',enabled:false,confirmed:false});}
       setMessage(`${next.length}ファイルを解析しました。まだ保存していません。`);
     }
-    setEntries(next);setBusy(false);setMessage(next.length?'ファイルと児童の対応、対象月を確認し、各行の「確認済み」にチェックしてください。':'対象のExcelファイルがありません。');
+    setEntries(next);setBusy(false);setMessage(next.length?'「中身・登録月を確認」で取り込むシートを選び、各行の「確認済み」にチェックしてください。':'対象のExcelファイルがありません。');
     if(files.current)files.current.value='';if(folder.current)folder.current.value='';
   }
   const {pending,unmatched,unconfirmed,canSave}=planImportReadiness(entries,officeId);
@@ -56,6 +57,7 @@ export function ProfessionalPlanBulkImportModal({childrenData,officeId,officeNam
     setBusy(false);setMessage(failed?'一部の保存に失敗しました。保存済みのファイルは再処理せず、失敗分だけ再試行できます。':'選択したファイルの取り込みが完了しました。');
   }
   return <ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4">
+    {reviewIndex!==null&&entries[reviewIndex]?.workbook&&<ProfessionalWorkbookReview key={reviewIndex} workbook={entries[reviewIndex].workbook!} childId={entries[reviewIndex].childId} options={entries[reviewIndex].reviewOptions} onClose={()=>setReviewIndex(null)} onConfirm={(parsed,reviewOptions)=>{update(reviewIndex,{periods:parsed.periods,error:'',enabled:true,confirmed:false,reviewOptions,warnings:parsed.logs.filter(log=>/エラー|警告|推測|フォールバック/.test(log))});setReviewIndex(null);}}/>}
     <section role="dialog" aria-modal="true" aria-labelledby="bulk-plan-title" className="flex max-h-[90dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
       <header className="flex items-center justify-between gap-4 border-b border-slate-200 p-5"><h2 id="bulk-plan-title" className="text-lg font-bold">個別支援計画書の初回一括インポート</h2><button type="button" disabled={busy} onClick={onClose} className="min-h-10 rounded-xl border px-4 text-sm disabled:opacity-50">閉じる</button></header>
       <div className="space-y-4 overflow-y-auto p-5">
@@ -68,14 +70,14 @@ export function ProfessionalPlanBulkImportModal({childrenData,officeId,officeNam
         <p role="status" className="text-sm text-slate-600">{message}</p>
         <p className="text-xs text-slate-500">児童氏名が読める場合はその氏名を優先し、それ以外はファイル名・フォルダ名で照合します。一致を特定できないものは取り込み先の児童を選択してください。児童の新規作成は行いません。</p>
         {!!entries.length&&<div className="overflow-x-auto rounded-xl border border-slate-200"><table className="w-full text-left text-sm"><thead className="bg-slate-50"><tr>{['対象','ファイル名','対応する児童','対象月・書類','確認'].map(label=><th key={label} className="p-3">{label}</th>)}</tr></thead><tbody>{entries.map((entry,index)=><tr key={index} ref={element=>{if(element)rowElements.current.set(index,element);else rowElements.current.delete(index);}} tabIndex={-1} className="border-t border-slate-200 align-top focus:outline-2 focus:outline-primary">
-          <td className="p-3"><input aria-label={entry.path+'を取り込む'} type="checkbox" checked={entry.enabled} disabled={busy||!!entry.error||entry.done} onChange={e=>update(index,{enabled:e.target.checked})}/></td>
-          <td className="max-w-64 break-all p-3">{entry.path}{entry.error&&<p role="alert" className="mt-2 text-rose-600">{entry.error}</p>}{!!entry.warnings?.length&&<details className="mt-2 text-xs text-amber-700"><summary>解析時の確認事項 {entry.warnings.length}件</summary>{entry.warnings.map((warning,n)=><p key={n} className="mt-1">{warning}</p>)}</details>}{entry.result&&<p className="mt-2 text-primary">{entry.result}</p>}</td>
+          <td className="p-3"><input aria-label={entry.path+'を取り込む'} type="checkbox" checked={entry.enabled} disabled={busy||!!entry.error||entry.done||!entry.reviewOptions} onChange={e=>update(index,{enabled:e.target.checked})}/></td>
+          <td className="max-w-64 break-all p-3">{entry.path}{entry.workbook&&!entry.done&&<button type="button" disabled={busy} onClick={()=>setReviewIndex(index)} className="mt-2 block min-h-10 rounded-xl border border-slate-200 px-3 text-sm text-slate-700 disabled:opacity-50">中身・登録月を確認</button>}{entry.error&&<p role="alert" className="mt-2 text-rose-600">{entry.error}</p>}{!!entry.warnings?.length&&<details className="mt-2 text-xs text-amber-700"><summary>解析時の確認事項 {entry.warnings.length}件</summary>{entry.warnings.map((warning,n)=><p key={n} className="mt-1">{warning}</p>)}</details>}{entry.result&&<p className="mt-2 text-primary">{entry.result}</p>}</td>
           <td className="min-w-48 p-3">{!entry.error&&(busy||entry.done?<span>{children.find(c=>c.id===entry.childId)?.fullName||'未選択'}</span>:<DropdownSelect label="対応する児童" value={entry.childId} onChange={childId=>update(index,{childId,confirmed:false})} options={[{value:'',label:'児童を選択してください'},...children.map(c=>({value:c.id!,label:c.fullName+(c.archived?'（アーカイブ）':'')}))]}/>)}{!entry.childId&&!entry.error&&<p className="mt-2 text-xs text-amber-700">一致を特定できません。選択してください。</p>}</td>
           <td className="min-w-48 p-3">{!!allocated[index].length&&<ul className="mb-2 space-y-1 text-slate-700">{allocated[index].map(target=><li key={target.collection+target.id}>{String(target.data.startMonth)}：{target.collection==='serviceHoursPlans'?'利用時間':target.data.status==='draft'?'案':'本案'}{professionalVariantSuffix(Number(target.data.variantIndex))}</li>)}</ul>}<ul className="space-y-1 text-xs text-slate-500">{Object.values(entry.periods).sort((a,b)=>a.startMonth.localeCompare(b.startMonth)).map(period=><li key={period.startMonth+professionalVariantSuffix(period.variantIndex)}>{period.startMonth}{professionalVariantSuffix(period.variantIndex)}：{[period.finalPlan?'本案':'',period.draftPlan?'案':'',period.serviceHours?'利用時間':''].filter(Boolean).join('・')}{period.hoursSheetName&&<span className="mt-1 block text-xs text-blue-700">利用時間「{period.hoursSheetName}」 → {period.hoursEffectiveStart?'開始年月日 '+period.hoursEffectiveStart:period.hoursPlanSheetName?'本案「'+period.hoursPlanSheetName+'」':'シート内の年月'}</span>}</li>)}</ul></td>
           <td className="p-3">{!entry.error&&<label className="flex items-center gap-2 whitespace-nowrap"><input type="checkbox" checked={entry.confirmed} disabled={busy||entry.done||!entry.childId||!entry.enabled} onChange={e=>update(index,{confirmed:e.target.checked})}/>確認済み</label>}</td>
         </tr>)}</tbody></table></div>}
         {hasNumbered&&<p className="rounded-xl bg-blue-50 p-3 text-sm text-blue-700">同じ開始月の追加書類は（1）、（2）を付けて別々に登録します。</p>}
-        <label className="flex items-start gap-3 rounded-xl bg-slate-50 p-4 text-sm"><input type="checkbox" disabled={busy} checked={overwrite} onChange={e=>setOverwrite(e.target.checked)}/><span>同じ児童・月・本案／案・利用時間の既存データも上書きする<span className="mt-1 block text-xs text-slate-500">チェックしない場合は既存データを保持し、新しい書類だけを保存します。</span></span></label>
+        <div className="space-y-2 rounded-xl bg-slate-50 p-4 text-sm"><DropdownSelect label="既存の書類がある場合" showSelectedLabel value={overwrite?'overwrite':'skip'} onChange={value=>{if(!busy)setOverwrite(value==='overwrite');}} options={[{value:'skip',label:'登録しない（既存を保持）'},{value:'overwrite',label:'上書きする'}]}/><p className="text-xs text-slate-500">同じ児童・登録月・案／本案／利用時間の既存書類に適用します。選択していないシートは登録しません。</p></div>
       </div>
       <footer className="space-y-3 border-t border-slate-200 p-5 text-sm">
         {!!pending.length&&<div className="flex flex-wrap items-center justify-between gap-3"><span role="status">児童未選択 {unmatched}件／未確認 {unconfirmed}件</span><div className="flex flex-wrap gap-2">{!!(unmatched+unconfirmed)&&<button disabled={busy} type="button" onClick={goToIssue} className="min-h-10 rounded-xl border px-3 text-sm">未完了の行へ</button>}{!!unconfirmed&&<button disabled={busy} type="button" onClick={markMatchedConfirmed} className="min-h-10 rounded-xl border px-3 text-sm">児童が選択済みの {unconfirmed}件を確認済みにする</button>}</div></div>}

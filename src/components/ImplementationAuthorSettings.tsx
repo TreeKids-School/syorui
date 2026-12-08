@@ -1,6 +1,6 @@
 import {auditDocumentWrite} from '../lib/documentAudit';
 import {useEffect,useRef,useState} from 'react';
-import {serverTimestamp,writeBatch} from 'firebase/firestore';
+import {serverTimestamp,writeBatch} from '../lib/clinicalFirestore';
 import {getMonthlySettings,monthlySettingsRef} from '../lib/monthlySettings';
 import {describeReadError} from '../lib/readError';
 import {ViewportModal} from './ViewportModal';

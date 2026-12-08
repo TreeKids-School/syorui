@@ -1,5 +1,7 @@
 import {professionalVariantSuffix} from '../lib/professionalPlanDraft';
-import {parseProfessionalWorkbook, type ParsedPeriodData} from '../lib/professionalPlanImport';
+import {ProfessionalWorkbookReview} from './ProfessionalWorkbookReview';
+import {DropdownSelect} from './ui/DropdownSelect';
+import type {ParsedPeriodData} from '../lib/professionalPlanImport';
 import {ViewportModal} from './ViewportModal';
 import React, { useState, useRef } from 'react';
 import { X, FileSpreadsheet, AlertCircle, Check, Upload } from 'lucide-react';
@@ -9,7 +11,7 @@ import type { ProfessionalPlanDoc, ServiceHoursPlan } from '../types/professiona
 type ProfessionalPlanImportModalProps = {
   isOpen: boolean;
   onClose: () => void;
-  onImport: (plans: ProfessionalPlanDoc[], hours: ServiceHoursPlan[]) => void;
+  onImport: (plans: ProfessionalPlanDoc[], hours: ServiceHoursPlan[], overwrite:boolean) => Promise<void>;
   childId: string;
 };
 
@@ -25,6 +27,8 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState<'upload' | 'preview'>('upload');
   const [fileName, setFileName] = useState('');
+  const [reviewWorkbook,setReviewWorkbook]=useState<XLSX.WorkBook|null>(null);
+  const [overwrite,setOverwrite]=useState(false),[saving,setSaving]=useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -32,6 +36,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value='';
     if (!file) return;
     processFile(file);
   };
@@ -46,10 +51,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
         const data = new Uint8Array(event.target?.result as ArrayBuffer);
         const wb = XLSX.read(data, { type: 'array' });
         
-        const result = parseProfessionalWorkbook(wb, childId);
-        setParsedPeriods(result.periods);
-        setDebugLogs(result.logs);
-        setStep('preview');
+        setReviewWorkbook(wb);
       } catch (err: any) {
         console.error(err);
         setError(err.message || 'Excelファイルの解析に失敗しました。');
@@ -58,40 +60,17 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
     reader.readAsArrayBuffer(file);
   };
 
-  const handlePeriodMonthChange = (oldMonth: string, newMonth: string) => {
-    if (!newMonth || !/^\d{4}-\d{2}$/.test(newMonth)) return;
-    
-    setParsedPeriods(prev => {
-      const next = { ...prev };
-      const target = next[oldMonth];
-      if (!target) return prev;
-
-      delete next[oldMonth];
-      
-      const updatedTarget = {
-        ...target,
-        startMonth: newMonth,
-      };
-
-      if (updatedTarget.draftPlan) {
-        updatedTarget.draftPlan.startMonth = newMonth;
-        const [,, d] = (updatedTarget.draftPlan.createdAt || '').split('-');
-        updatedTarget.draftPlan.createdAt = `${newMonth}-${d || '01'}`;
-      }
-      if (updatedTarget.finalPlan) {
-        updatedTarget.finalPlan.startMonth = newMonth;
-        const [,, d] = (updatedTarget.finalPlan.createdAt || '').split('-');
-        updatedTarget.finalPlan.createdAt = `${newMonth}-${d || '01'}`;
-      }
-      if (updatedTarget.serviceHours) {
-        updatedTarget.serviceHours.startMonth = newMonth;
-        const [,, d] = (updatedTarget.serviceHours.createdAt || '').split('-');
-        updatedTarget.serviceHours.createdAt = `${newMonth}-${d || '01'}`;
-      }
-
-      const newKey=newMonth+professionalVariantSuffix(target.variantIndex);
-      if(next[newKey])return prev;
-      next[newKey] = updatedTarget;
+  const handlePeriodMonthChange = (oldMonth:string,newMonth:string) => {
+    if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(newMonth))return;
+    setParsedPeriods(previous=>{
+      const target=previous[oldMonth];if(!target||target.startMonth===newMonth)return previous;
+      const next={...previous};delete next[oldMonth];
+      let index=target.variantIndex||0;
+      while(next[newMonth+professionalVariantSuffix(index)])index++;
+      next[newMonth+professionalVariantSuffix(index)]={...target,startMonth:newMonth,variantIndex:index,
+        ...(target.finalPlan?{finalPlan:{...target.finalPlan,startMonth:newMonth,variantIndex:index}}:{}),
+        ...(target.draftPlan?{draftPlan:{...target.draftPlan,startMonth:newMonth,variantIndex:index}}:{}),
+        ...(target.serviceHours?{serviceHours:{...target.serviceHours,startMonth:newMonth,variantIndex:index}}:{})};
       return next;
     });
   };
@@ -117,7 +96,8 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
     }));
   };
 
-  const handleExecuteImport = () => {
+  const handleExecuteImport = async () => {
+    if(saving)return;
     const plans: ProfessionalPlanDoc[] = [];
     const hours: ServiceHoursPlan[] = [];
 
@@ -129,15 +109,19 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
     });
 
     if (plans.length === 0 && hours.length === 0) {
-      alert('インポート対象が選択されていません。');
+      setError('インポート対象が選択されていません。');
       return;
     }
 
-    onImport(plans, hours);
-    resetState();
+    setSaving(true);setError(null);
+    try{await onImport(plans,hours,overwrite);resetState();}
+    catch(error){setError(error instanceof Error?error.message:'保存に失敗しました。選択内容を保持しています。');}
+    finally{setSaving(false);}
   };
 
   const resetState = () => {
+    setOverwrite(false);
+    setReviewWorkbook(null);
     setParsedPeriods({});
     setExpandedHours({});
     setDebugLogs([]);
@@ -165,7 +149,8 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
 
   return (
     <ViewportModal className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={onClose} />
+      {reviewWorkbook&&<ProfessionalWorkbookReview workbook={reviewWorkbook} childId={childId} onClose={()=>setReviewWorkbook(null)} onConfirm={result=>{setParsedPeriods(result.periods);setDebugLogs(result.logs);setReviewWorkbook(null);setStep('preview');}}/>}
+      <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={()=>{if(!saving)onClose();}} />
       
       <div className="relative bg-white w-full max-w-5xl rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] animate-in fade-in zoom-in duration-200">
         
@@ -180,13 +165,14 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
               <p className="text-[12px] text-slate-500 font-medium">Excel内の全更新月シート（計画案・本案・利用時間）を一括読み込みします</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-black/5 rounded-full text-slate-400 transition-colors">
+          <button onClick={()=>{if(!saving)onClose();}} className="p-2 hover:bg-black/5 rounded-full text-slate-400 transition-colors">
             <X size={20} />
           </button>
         </div>
 
         {/* コンテンツエリア */}
         <div className="flex-1 overflow-y-auto p-8">
+          {step==='preview'&&<div className="mb-4 space-y-3"><DropdownSelect label="既存の書類がある場合" showSelectedLabel value={overwrite?'overwrite':'skip'} onChange={value=>{if(!saving)setOverwrite(value==='overwrite');}} options={[{value:'skip',label:'登録しない（既存を保持）'},{value:'overwrite',label:'上書きする'}]}/><p className="text-sm text-slate-600">選択したシートだけを登録します。同じ児童・登録月・案／本案／利用時間の既存書類には、上で選んだ方法を適用します。</p>{error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}</div>}
           {step === 'upload' && (
             <div className="space-y-6">
               {error && (
@@ -445,7 +431,9 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
         {/* フッターボタン */}
         <div className="p-6 bg-slate-50/50 border-t border-slate-100 flex justify-end gap-3">
           <button 
+            disabled={saving}
             onClick={() => {
+              if(saving)return;
               resetState();
               onClose();
             }} 
@@ -457,17 +445,19 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
           {step === 'preview' && (
             <>
               <button 
+                disabled={saving}
                 onClick={resetState}
                 className="px-6 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl font-bold transition-all active:scale-95"
               >
                 ファイルを変更
               </button>
               <button 
-                onClick={handleExecuteImport}
+                onClick={()=>void handleExecuteImport()}
+                disabled={saving}
                 className="px-8 py-2.5 bg-green-600 text-white rounded-xl font-bold hover:bg-green-700 transition-all shadow-lg shadow-green-600/20 flex items-center gap-2 active:scale-95"
               >
                 <Check size={18} />
-                <span>一括登録を実行する</span>
+                <span>{saving?'登録中…':'選択した書類を登録する'}</span>
               </button>
             </>
           )}

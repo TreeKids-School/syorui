@@ -1,6 +1,6 @@
 import {auditDocumentWrite} from './documentAudit';
 import {japanDateKey} from './summaryChildOrder';
-import {doc,getDoc,writeBatch,serverTimestamp} from 'firebase/firestore';
+import {doc,getDoc,writeBatch,serverTimestamp} from './clinicalFirestore';
 import {db} from './firebase';
 
 export const cleanProfessionalManagerName=(value:unknown)=>String(value||'').trim().replace(/(?:[\s　]*(?:印|㊞))+$/u,'').trim();

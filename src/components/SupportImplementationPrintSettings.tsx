@@ -9,8 +9,8 @@ import {applySupportPrintFontSize, selectSupportPrintCell, cellFontSize, PRINT_F
 import type {SupportPrintDocument, SupportPrintRow} from '../lib/supportImplementationPrint';
 
 const EMPTY_ROWS:SupportPrintRow[]=[];
-export function SupportImplementationPrintSettings({documentData,rows:inputRows,professionalDocuments,batchDocuments,onClose}:{
-  documentData?:SupportPrintDocument;rows?:SupportPrintRow[];professionalDocuments?:ProfessionalPrintDocument[];batchDocuments?:SupportPrintBatchDocument[];onClose:()=>void;
+export function SupportImplementationPrintSettings({documentData,rows:inputRows,professionalDocuments,batchDocuments,onClose,onPrinted}:{
+  documentData?:SupportPrintDocument;rows?:SupportPrintRow[];professionalDocuments?:ProfessionalPrintDocument[];batchDocuments?:SupportPrintBatchDocument[];onClose:()=>void;onPrinted?:()=>Promise<void>;
 }) {
   const rows=inputRows||EMPTY_ROWS;
   const isProfessional=professionalDocuments!==undefined;
@@ -132,7 +132,7 @@ export function SupportImplementationPrintSettings({documentData,rows:inputRows,
         <button type="button" disabled={printing} onClick={onClose} className="rounded-lg px-4 py-2 text-sm text-slate-600">閉じる</button>
         <button type="button" disabled={printing || !selectedRows.length || (!isProfessional && !isBatch && selectedRows.length > 6) || batchOverLimit} onClick={async () => {
           setPrinting(true); setError('');
-          try {if(isProfessional)await printProfessionalDocuments(selectedDocuments,settings);else if(isBatch)await printSupportBatch(selectedBatch,settings);else await printSupportDocument(documentData!,rows.filter(row=>selected.has(row.key)),settings);} catch (error) {setError(error instanceof Error ? error.message : '印刷画面を開けませんでした。');} finally {setPrinting(false);}
+          try {if(isProfessional)await printProfessionalDocuments(selectedDocuments,settings);else if(isBatch)await printSupportBatch(selectedBatch,settings);else await printSupportDocument(documentData!,rows.filter(row=>selected.has(row.key)),settings);if(onPrinted)await onPrinted();} catch (error) {setError(error instanceof Error ? error.message : '印刷画面を開けませんでした。');} finally {setPrinting(false);}
         }} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"><Printer size={16} />{printing ? '印刷画面を準備中…' : '印刷する'}</button>
       </footer>
     </section>

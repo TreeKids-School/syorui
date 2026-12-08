@@ -37,3 +37,10 @@ export function resolveFuturePlanConflict<T extends PlanRow>(rows:T[],conflict:F
   if(!changed)throw new Error('予定の内容が変更されています。最新の内容を確認して選び直してください。');
   return next;
 }
+
+/** Once a canonical record exists, draft/base conflicts belong to the shared
+ * revision gateway. Comparing a local draft to an earlier projection would
+ * mistake the user's own edit for a disagreement between two legacy copies. */
+export function legacySourcePlans(sources:Record<string,string>,month:string,hasCanonical:(date:string)=>boolean){
+  return Object.fromEntries(Object.entries(sources).filter(([value])=>{const date=supportDateKey(value,month),day=date?.match(/月(\d+)日/)?.[1];return !!day&&!hasCanonical(month+'-'+day.padStart(2,'0'));}));
+}

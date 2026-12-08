@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {collection,doc,getDoc,getDocs,query,where} from 'firebase/firestore';
+import {collection,doc,getDoc,getDocs,query,where} from '../lib/clinicalFirestore';
 import {db} from '../lib/firebase';
 import {getMonthlySettings} from '../lib/monthlySettings';
 import {supportGoalPlan} from '../lib/supportGoalPlan';

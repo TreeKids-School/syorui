@@ -1,4 +1,5 @@
 import {PRINT_PREVIEW_SCRIPT,printPreviewHtml} from './printPreview';
+import {orderedSupportContent} from './supportContentOptions';
 import type {DailyReport} from '../types/supportPlan';
 import {supportDateKey} from './supportOfficeAttendance';
 
@@ -38,11 +39,12 @@ export function prepareSupportPrintRows(rows: DailyReport[], month: string): Sup
     if (!date) continue;
     const day = Number(date.match(/月(\d+)日/)![1]);
     const key = `${month}-${String(day).padStart(2, '0')}`;
-    const next: SupportPrintRow = {key, date, supportContent: (row.content.supportContent || []).join('\n'),
+    const next: SupportPrintRow = {key, date, supportContent: orderedSupportContent(row.content.supportContent || []).join('\n'),
       resultInfo: row.content.resultInfo || '', futurePlan: row.content.futurePlan || '', verified: row.content.isVerified === true};
     const existing = dates.get(key);
     if (existing) {
-      for (const field of ['supportContent', 'resultInfo', 'futurePlan'] as const) existing[field] = join(existing[field], next[field]);
+      existing.supportContent=orderedSupportContent([...existing.supportContent.split('\n'),...next.supportContent.split('\n')].filter(Boolean)).join('\n');
+      for (const field of ['resultInfo', 'futurePlan'] as const) existing[field] = join(existing[field], next[field]);
       existing.verified &&= next.verified;
     } else dates.set(key, next);
   }

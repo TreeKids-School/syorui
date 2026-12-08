@@ -1,4 +1,5 @@
-import {createContext,forwardRef,useContext,useEffect,useRef,useState} from 'react';
+import {createContext,forwardRef,useContext,useEffect,useLayoutEffect,useRef,useState} from 'react';
+import {observeTextAreaSize,resizeTextAreaToContent} from '../lib/textareaAutoSize';
 import type {ReactNode,TextareaHTMLAttributes} from 'react';
 import {PencilLine,X} from 'lucide-react';
 import {auth} from '../lib/firebase';
@@ -38,10 +39,12 @@ export function DocumentReviewToolbar(){
   return <div className="flex flex-wrap items-center gap-3 print:hidden"><button type="button" disabled={review.busy} aria-pressed={review.mode} onClick={()=>void review.toggle()} className={'inline-flex min-h-10 items-center gap-2 rounded-xl border px-3 text-sm font-semibold disabled:opacity-50 '+(review.mode?'border-red-300 bg-red-50 text-red-700':'border-slate-200 bg-white text-slate-700 hover:bg-slate-50')}><PencilLine size={18}/>{review.busy?'保存を確認中…':review.mode?'添削表示を終了':review.canReview?'添削モード':'添削を確認'}{review.notes.length>0&&<span className="text-xs">{review.notes.length}件</span>}</button>{review.mode&&<span className="text-xs text-red-600">{review.canReview?'文章をドラッグして選択すると、赤字の添削案を追加できます。':'赤字が管理者の添削案です。'}</span>}{review.error&&<p role="alert" className="text-sm text-red-600">{review.error}</p>}</div>;
 }
 /** 原文の編集値と添削を分離し、添削モードでは選択可能な本文と赤字を並べて表示する。 */
-export const ReviewTextArea=forwardRef<HTMLTextAreaElement,TextareaHTMLAttributes<HTMLTextAreaElement>&{reviewField:string}>(function ReviewTextArea({reviewField,...props},forwardedRef){
+export const ReviewTextArea=forwardRef<HTMLTextAreaElement,TextareaHTMLAttributes<HTMLTextAreaElement>&{reviewField:string;autoSize?:boolean}>(function ReviewTextArea({reviewField,autoSize=false,...props},forwardedRef){
   const review=useContext(ReviewContext),root=useRef<HTMLDivElement>(null),input=useRef<HTMLTextAreaElement|null>(null),text=String(props.value??'');
   const notes=review.notes.filter(note=>note.field===reviewField),anchored=notes.map(note=>({note,range:reviewAnchor(note,text)})).filter(item=>item.range).sort((a,b)=>a.range!.start-b.range!.start),stale=notes.filter(note=>!reviewAnchor(note,text));
-  useEffect(()=>{if(!review.mode&&forwardedRef&&input.current){input.current.style.height='auto';input.current.style.height=input.current.scrollHeight+'px';}},[review.mode,text,forwardedRef]);
+  useEffect(()=>{if(!autoSize&&!review.mode&&forwardedRef&&input.current){input.current.style.height='auto';input.current.style.height=input.current.scrollHeight+'px';}},[autoSize,review.mode,text,forwardedRef]);
+  useLayoutEffect(()=>{if(autoSize&&!review.mode&&input.current)return observeTextAreaSize(input.current);},[autoSize,review.mode]);
+  useLayoutEffect(()=>{if(autoSize&&!review.mode&&input.current)resizeTextAreaToContent(input.current);},[autoSize,review.mode,text]);
   const assign=(value:HTMLTextAreaElement|null)=>{input.current=value;if(typeof forwardedRef==='function')forwardedRef(value);else if(forwardedRef)forwardedRef.current=value;};
   const capture=()=>{if(!review.canReview||!root.current)return;const selection=window.getSelection();if(!selection||selection.isCollapsed||!selection.rangeCount)return;const range=selection.getRangeAt(0);if(!root.current.contains(range.startContainer)||!root.current.contains(range.endContainer))return;
     const plain=(fragment:DocumentFragment)=>{fragment.querySelectorAll('[data-review-correction]').forEach(node=>node.remove());return fragment.textContent||'';};

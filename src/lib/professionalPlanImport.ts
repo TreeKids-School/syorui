@@ -17,84 +17,50 @@ export type ParsedPeriodData = {
   skipImport?: boolean;
 };
 
-  const parseKanjiDate = (rawVal: string): { formattedDate: string, yearMonth: string } | null => {
-    if (!rawVal) return null;
-    const cleanVal = rawVal.trim().replace(/[\s　]+/g, '');
+function validatedDate(year:number,month:number,day:number):{formattedDate:string;yearMonth:string}|null{
+  if(year<1900||year>9999||month<1||month>12||day<1||day>31)return null;
+  const date=new Date(Date.UTC(year,month-1,day));
+  if(date.getUTCFullYear()!==year||date.getUTCMonth()!==month-1||date.getUTCDate()!==day)return null;
+  const yearMonth=year+'-'+String(month).padStart(2,'0');
+  return {formattedDate:yearMonth+'-'+String(day).padStart(2,'0'),yearMonth};
+}
+export function parseKanjiDate(rawVal:string){
+  const value=rawVal.normalize('NFKC').trim().replace(/[\s　]+/g,'');
+  const japanese=value.match(/^(令和|平成|昭和|R|H|S)?(元|\d{1,4})年(\d{1,2})月(\d{1,2})日?$/i);
+  if(japanese){const era=japanese[1]?.toUpperCase();let year=japanese[2]==='元'?1:Number(japanese[2]);
+    if(era==='令和'||era==='R'||(!era&&year<100))year+=2018;
+    else if(era==='平成'||era==='H')year+=1988;
+    else if(era==='昭和'||era==='S')year+=1925;
+    return validatedDate(year,Number(japanese[3]),Number(japanese[4]));
+  }
+  const western=value.match(/^(\d{4})[-/.](\d{1,2})(?:[-/.](\d{1,2}))?$/);
+  if(western)return validatedDate(Number(western[1]),Number(western[2]),Number(western[3]||1));
+  const era=value.match(/^([RHS])(\d{1,2})[-/.](\d{1,2})[-/.](\d{1,2})$/i);
+  if(era)return validatedDate(Number(era[2])+({R:2018,H:1988,S:1925}[era[1].toUpperCase()]||0),Number(era[3]),Number(era[4]));
+  return null;
+}
 
-    // 1) 令和・R などの和暦 (例: 令和8年6月1日)
-    const reiwaMatch = cleanVal.match(/(?:令和|R)\s*(\d+)\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/i);
-    if (reiwaMatch) {
-      const y = 2018 + parseInt(reiwaMatch[1], 10);
-      const m = reiwaMatch[2].padStart(2, '0');
-      const d = reiwaMatch[3].padStart(2, '0');
-      return { formattedDate: `${y}-${m}-${d}`, yearMonth: `${y}-${m}` };
-    }
-
-    // 2) 平成・H などの和暦
-    const heiseiMatch = cleanVal.match(/(?:平成|H)\s*(\d+)\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/i);
-    if (heiseiMatch) {
-      const y = 1988 + parseInt(heiseiMatch[1], 10);
-      const m = heiseiMatch[2].padStart(2, '0');
-      const d = heiseiMatch[3].padStart(2, '0');
-      return { formattedDate: `${y}-${m}-${d}`, yearMonth: `${y}-${m}` };
-    }
-
-    // 3) 西暦 (例: 2026年6月1日)
-    const seirekiMatch = cleanVal.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/);
-    if (seirekiMatch) {
-      const y = seirekiMatch[1];
-      const m = seirekiMatch[2].padStart(2, '0');
-      const d = seirekiMatch[3].padStart(2, '0');
-      return { formattedDate: `${y}-${m}-${d}`, yearMonth: `${y}-${m}` };
-    }
-
-    // 4) Dateオブジェクトでのパース
-    const dObj = new Date(rawVal);
-    if (!isNaN(dObj.getTime())) {
-      const y = dObj.getFullYear();
-      const m = String(dObj.getMonth() + 1).padStart(2, '0');
-      const d = String(dObj.getDate()).padStart(2, '0');
-      return { formattedDate: `${y}-${m}-${d}`, yearMonth: `${y}-${m}` };
-    }
-
-    // 5) YYYY-MM-DD や YYYY-MM
-    const simpleMatch = cleanVal.match(/^(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?/);
-    if (simpleMatch) {
-      const y = simpleMatch[1];
-      const m = simpleMatch[2].padStart(2, '0');
-      const d = (simpleMatch[3] || '01').padStart(2, '0');
-      return { formattedDate: `${y}-${m}-${d}`, yearMonth: `${y}-${m}` };
-    }
-
-    return null;
-  };
-
-  const parseMonthFromSheetName = (sheetName: string): string | null => {
-    const cleanName = sheetName.replace(/[\s　]+/g, '');
-    if (cleanName === '原本' || cleanName.includes('原本')) return null;
-
-    // 1) "YYYY-MM" または "YYYYMM"
-    const yyyymmMatch = cleanName.match(/^(\d{4})[-_/]?(\d{2})/);
-    if (yyyymmMatch) {
-      return `${yyyymmMatch[1]}-${yyyymmMatch[2].padStart(2, '0')}`;
-    }
-
-    // 2) "YYYY年MM月"
-    const yyyymmKanjiMatch = cleanName.match(/^(\d{4})年(\d{1,2})月/);
-    if (yyyymmKanjiMatch) {
-      return `${yyyymmKanjiMatch[1]}-${yyyymmKanjiMatch[2].padStart(2, '0')}`;
-    }
-
-    // 3) "MM月案" または "MM月" や "MM" (西暦年なしの場合。現在の年をデフォルトとする)
-    const mmMatch = cleanName.match(/^(\d{1,2})月?/);
-    if (mmMatch) {
-      const monthVal = mmMatch[1].padStart(2, '0');
-      const currentYear = new Date().getFullYear();
-      return `${currentYear}-${monthVal}`;
-    }
-
-    return null;
-  };
+/** 数字列の一部を年月として切り出さず、日付なら日も検証する。年の推測はしない。 */
+export function parseMonthFromSheetName(sheetName:string,explicitMonth?:string):string|null{
+  const name=sheetName.normalize('NFKC').replace(/[\s　]+/g,'');
+  if(name.includes('原本'))return null;
+  const separated=name.match(/^(\d{4})[-_.](\d{1,2})(?!\d)/);
+  if(separated){
+    const tail=name.slice(separated[0].length);
+    const day=tail.match(/^[-_.](\d{1,2})(?=$|[^\d])/);
+    if(/^[-_.]\d/.test(tail)&&!day)return null;
+    return validatedDate(Number(separated[1]),Number(separated[2]),Number(day?.[1]||1))?.yearMonth||null;
+  }
+  const full=name.match(/^(\d{4})年(\d{1,2})月(?:(\d{1,2})日)?(?!\d)/)
+    ||name.match(/^(\d{4})(\d{2})(\d{2})(?=$|[^\d])/)
+    ||name.match(/^(\d{4})(\d{2})(?=$|[^\d])/);
+  if(full)return validatedDate(Number(full[1]),Number(full[2]),Number(full[3]||1))?.yearMonth||null;
+  const era=name.match(/^((?:令和|平成|昭和|R|H|S)(?:元|\d{1,2})年\d{1,2}月(?:\d{1,2}日)?)(?!\d)/i);
+  if(era)return parseKanjiDate(era[1].endsWith('月')?era[1]+'1日':era[1])?.yearMonth||null;
+  const monthOnly=name.match(/^(\d{1,2})(?:月)?(?=$|[^\d])/);
+  if(monthOnly&&explicitMonth&&/^\d{4}-(0[1-9]|1[0-2])$/.test(explicitMonth))return validatedDate(Number(explicitMonth.slice(0,4)),Number(monthOnly[1]),1)?.yearMonth||null;
+  return null;
+}
 
   const findCellCoordinate = (grid: any[][], text: string): { r: number, c: number } | null => {
     for (let r = 0; r < grid.length; r++) {
@@ -207,7 +173,8 @@ export type ParsedPeriodData = {
     afterExtMinutes: 0
   });
 
-export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string) {
+export type ProfessionalImportOptions={sheetMonths?:Record<string,string>;excludedSheets?:string[]};
+export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string,options:ProfessionalImportOptions={}) {
     const logs: string[] = [];
     try {
       logs.push(`Excelの解析を開始しました。ファイル内シート数: ${wb.SheetNames.length}枚`);
@@ -221,27 +188,44 @@ export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string) {
       };
 
       // 1. まず全計画書シート（案・本案）をスキャンして月をリストアップ
-      const planSheets: { sheetName: string; month: string; status: 'draft' | 'final' }[] = [];
+      const planSheets: { sheetName: string; month: string; status: 'draft' | 'final'; startDate?:string }[] = [];
       wb.SheetNames.forEach(sheetName => {
+        if(options.excludedSheets?.includes(sheetName))return;
         const sheet = wb.Sheets[sheetName];
         if (!sheet) return;
         const {status:titleStatus, title} = professionalPlanSheetStatus(sheet);
         const nameHasDraft=/(?:案|\(案\)|【案】|\[案\])$/.test(sheetName.normalize('NFKC').replace(/[\s　]+/g,''));
         const status=nameHasDraft?'draft':titleStatus;
         const isDraft = status === 'draft';
-        const month = parseMonthFromSheetName(sheetName);
-        if (month && !/(利用時間|別表|提供時間|スケジュール)/.test(sheetName)) {
+        const normalizedName=sheetName.normalize('NFKC').replace(/[\s　]+/g,'');
+        if(normalizedName.includes('原本')||/(利用時間|別表|提供時間|スケジュール)/.test(normalizedName)||title.includes('別表'))return;
+        const startDate=title&&!title.includes('別表')?professionalHoursStartDate(sheet,!!wb.Workbook?.WBProps?.date1904):undefined;
+        const explicitMonth=startDate?.date?.slice(0,7);
+        const namedMonth=parseMonthFromSheetName(sheetName,explicitMonth);
+        const override=options.sheetMonths?.[sheetName];
+        if(override&&!/^\d{4}-(0[1-9]|1[0-2])$/.test(override))throw new Error('シート「'+sheetName+'」の登録月を選んでください。');
+        if(!override&&namedMonth&&explicitMonth&&namedMonth!==explicitMonth)throw new Error('シート「'+sheetName+'」の対象月（'+namedMonth+'）と開始年月日（'+startDate!.date+'）が異なります。シートを確認してください。');
+        if(!override&&startDate?.found&&!startDate.date&&/[\d元]/.test(startDate.raw.normalize('NFKC')))throw new Error('シート「'+sheetName+'」の開始年月日を正しく読み取れません。日付を確認してください。');
+        const month=override||namedMonth||explicitMonth;
+        if(!month){
+          if(title&&!title.includes('別表')&&/^\d/.test(normalizedName))throw new Error('シート「'+sheetName+'」の対象月を特定できません。シート名を「202503」「2025年3月」などの年月にするか、シート内に開始年月日を記載してください。');
+          return;
+        }
+        if(override)logs.push('シート「'+sheetName+'」の登録月 '+month+' は取り込み前の確認画面で指定されました。');
+        else if(!namedMonth)logs.push('シート「'+sheetName+'」は開始年月日 '+startDate!.date+' から対象月 '+month+' を判定しました。');
+        if (month) {
           planSheets.push({
             sheetName,
             month,
-            status
+            status,
+            startDate:startDate?.date,
           });
           logs.push(`計画書シート検出: 「${sheetName}」→ 対象期 ${month} (${isDraft ? '案' : '本案'}・${nameHasDraft ? 'シート名の案で判定' : title ? 'シート内の表題で判定' : '案の表記なし'})`);
         }
       });
 
       // 3. 各計画書シートのパース
-      planSheets.forEach(({ sheetName, month, status }) => {
+      planSheets.forEach(({ sheetName, month, status, startDate }) => {
         const sheet = wb.Sheets[sheetName];
         if (!sheet) return;
 
@@ -250,7 +234,7 @@ export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string) {
 
         // パース処理
         const createdDateCoord = findCellCoordinate(cleanGrid, '作成年月日');
-        let createdAt = `${month}-01`;
+        let createdAt = startDate||`${month}-01`;
         let rawPlanDate = '';
         if (createdDateCoord) {
           const selfVal = String(cleanGrid[createdDateCoord.r]?.[createdDateCoord.c] || '').trim();
@@ -268,6 +252,8 @@ export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string) {
             const dateObj = parseKanjiDate(rawVal);
             if (dateObj) {
               createdAt = dateObj.formattedDate;
+            } else if(/[\d元]/.test(rawVal.normalize('NFKC'))) {
+              throw new Error('シート「'+sheetName+'」の作成年月日を正しく読み取れません：'+rawVal);
             }
           }
         }
@@ -424,13 +410,14 @@ export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string) {
       // 4. 利用時間（別表）シートのパース
       logs.push("利用時間シートのスキャンを開始します...");
       wb.SheetNames.forEach(sheetName => {
+        if(options.excludedSheets?.includes(sheetName))return;
         const cleanName = sheetName.replace(/[\s　]+/g, '');
         // 判定条件を大幅に緩和
         const isHoursSheet = cleanName.includes('利用時間') || 
                              cleanName.includes('別表') || 
                              cleanName.includes('提供時間') ||
                              cleanName.includes('時間') ||
-                             cleanName.includes('スケジュール');
+                             cleanName.includes('スケジュール') || /別表/.test(professionalPlanSheetStatus(wb.Sheets[sheetName]||{}).title);
 
         if (isHoursSheet && !cleanName.includes('原本')) {
           logs.push(`利用時間候補シート「${sheetName}」を検出しました。パースを開始します。`);
