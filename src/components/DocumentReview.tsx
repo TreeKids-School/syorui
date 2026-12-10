@@ -10,7 +10,9 @@ import {ViewportModal} from './ViewportModal';
 
 type Selection={field:string;text:string;start:number;end:number;editId?:string};
 type ReviewContextValue={mode:boolean;canReview:boolean;notes:ReviewNote[];select:(selection:Selection)=>void;edit:(note:ReviewNote,text:string)=>void;toggle:()=>Promise<void>;busy:boolean;error:string};
-const ReviewContext=createContext<ReviewContextValue>({mode:false,canReview:false,notes:[],select:()=>{},edit:()=>{},toggle:async()=>{},busy:false,error:''});
+const inactiveReview:ReviewContextValue={mode:false,canReview:false,notes:[],select:()=>{},edit:()=>{},toggle:async()=>{},busy:false,error:''};
+const ReviewContext=createContext<ReviewContextValue>(inactiveReview);
+const reviewEnabled=false;
 export function DocumentReviewProvider({notes:value,onChange,canReview,beforeReview,children}:{notes:unknown;onChange:(notes:ReviewNote[])=>void;canReview:boolean;beforeReview?:()=>Promise<void>;children:ReactNode}){
   const account=useContext(StaffAccountContext),notes=reviewNotes(value),[mode,setMode]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [selection,setSelection]=useState<Selection|null>(null),[suggestion,setSuggestion]=useState('');
@@ -18,8 +20,8 @@ export function DocumentReviewProvider({notes:value,onChange,canReview,beforeRev
   const edit=(note:ReviewNote,text:string)=>{if(!canReview)return;setError('');setSuggestion(note.suggestion);setSelection({field:note.field,text,start:note.start,end:note.end,editId:note.id});};
   const toggle=async()=>{if(busy)return;if(mode){setMode(false);return;}setBusy(true);setError('');try{await beforeReview?.();setMode(true);}catch(error){setError(error instanceof Error?error.message:'編集内容を保存できませんでした。');}finally{setBusy(false);}};
   const selectedNote=notes.find(note=>note.id===selection?.editId);
-  return <ReviewContext.Provider value={{mode,canReview,notes,select,edit,toggle,busy,error}}>{children}
-    {selection&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4 print:hidden"><form role="dialog" aria-modal="true" aria-labelledby="review-note-title" className="w-full max-w-xl space-y-4 rounded-2xl bg-white p-6 shadow-xl" onSubmit={event=>{event.preventDefault();if(!canReview)return;setError('');try{
+  return <ReviewContext.Provider value={reviewEnabled?{mode,canReview,notes,select,edit,toggle,busy,error}:inactiveReview}>{children}
+    {reviewEnabled&&selection&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4 print:hidden"><form role="dialog" aria-modal="true" aria-labelledby="review-note-title" className="w-full max-w-xl space-y-4 rounded-2xl bg-white p-6 shadow-xl" onSubmit={event=>{event.preventDefault();if(!canReview)return;setError('');try{
       if(!selectedNote&&notes.length>=100)throw new Error('この書類には100件の添削が付いています。既存の添削を整理してください。');
       if(!selectedNote&&reviewOverlaps(notes,selection.field,selection.text,selection.start,selection.end))throw new Error('選択範囲に添削が付いています。赤字の添削案を押して編集してください。');
       const now=new Date().toISOString(),note=selectedNote?{...selectedNote,suggestion:suggestion.trim(),updatedAt:now}:createReviewNote(selection.field,selection.text,selection.start,selection.end,suggestion,{uid:auth.currentUser?.uid||'',name:account.name||'名称未設定'},crypto.randomUUID(),now);
