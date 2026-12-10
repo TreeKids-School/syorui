@@ -638,9 +638,19 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
     setSaveStatus('saving');
     try {
       const docId = selectedOfficeId ? `${selectedOfficeId}_${childId}_${currentMonth}` : `${childId}_${currentMonth}`;
-      const batch = documentClinicalBatch(clinicalRuntime,documentAccess,sharedEditingRevisions.current,clinicalDocumentBases.current);
-      const updatedRows = [...rows];
       const previousDraft=auditBaseline.current?.scope===scope?auditBaseline.current.snapshot:null;
+      const fieldBases=new Map<string,{body:string;futurePlan:string}>();
+      for(const row of previousDraft?.rows??[]){
+        const day=supportDateKey(row.date,currentMonth)?.match(/月(\d+)日/)?.[1];
+        if(!day)continue;
+        const key=selectedOfficeId+'~'+childId+'~'+currentMonth+'-'+day.padStart(2,'0');
+        const values={body:row.content.externalInfo||'',futurePlan:row.content.futurePlan||''};
+        // Same-day duplicate rows can start from different legacy copies.
+        // Only saved/shared rows provide the canonical editor baseline.
+        if(!fieldBases.has(key)||row.id)fieldBases.set(key,values);
+      }
+      const batch = documentClinicalBatch(clinicalRuntime,documentAccess,sharedEditingRevisions.current,clinicalDocumentBases.current,fieldBases);
+      const updatedRows = [...rows];
       const metaPatch:Record<string,unknown>={};
       for(const field of ['goals','author','createdAt','reviewNotes','selectedProfPlanId','excludedDates'] as const)if(JSON.stringify(planMeta[field])!==JSON.stringify(previousDraft?.meta?.[field]))metaPatch[field]=planMeta[field]===undefined?deleteField():planMeta[field];
       if(Object.keys(metaPatch).length)batch.set(doc(db,PLAN_COL,docId),{childId,month:currentMonth,officeId:selectedOfficeId,...metaPatch},{merge:true});

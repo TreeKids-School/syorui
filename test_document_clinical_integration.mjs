@@ -107,3 +107,18 @@ const moved=await scenario();moved.state.rows=moved.state.rows.map((row,i)=>i?ro
 console.log('PASS: actual date-change save advances the explicitly chosen destination baseline without copying a shared body');
 const created=await scenario();created.state.rows=created.state.rows.map((row,i)=>i?row:{...row,id:undefined,localKey:'new-local-row'});created.context.auditBaseline.current.snapshot.rows=structuredClone(created.state.rows);created.edit('resultInfo','新規行の結果');await created.saveNow();assert.equal(created.state.status,'saved');const createdId=created.state.rows[0].id;assert.ok(createdId);created.edit('resultInfo','新規作成後の追加入力');await created.saveNow();assert.equal(created.state.status,'saved');assert.equal(sdk.inspectLocalDatabase()['daily_reports/'+createdId].content.resultInfo,'新規作成後の追加入力');
 console.log('PASS: actual newly created row receives its committed editor baseline for subsequent autosave');
+
+const disjoint=await scenario();
+disjoint.edit('futurePlan','書類で予定を入力');
+const journal=createClinicalRuntime(sdk,{db:sdk.firestore,auth:sdk.auth,app:'diary'});
+await journal.getDoc(sdk.doc(sdk.firestore,'daily_reports',disjoint.rowIds[0]));
+await journal.saveShared(disjoint.identity,{body:'日誌で本文を保存'},2);
+await disjoint.saveNow();
+assert.equal(disjoint.state.status,'saved');
+assert.equal(disjoint.conflictEvents.length,0);
+const mergedKey=disjoint.identity.officeId+'~'+disjoint.identity.childId+'~'+disjoint.identity.date;
+assert.deepEqual(sdk.inspectLocalDatabase()['communicationRecords/'+mergedKey].fields,{body:'日誌で本文を保存',futurePlan:'書類で予定を入力'});
+const reloaded=await disjoint.runtime.getDoc(sdk.doc(sdk.firestore,'daily_reports',disjoint.rowIds[0]));
+assert.equal(reloaded.data().content.externalInfo,'日誌で本文を保存');
+assert.equal(reloaded.data().content.futurePlan,'書類で予定を入力');
+console.log('PASS: actual document autosave and the diary save merge separate fields without a prompt; both survive reloading');

@@ -18,7 +18,7 @@ const sdk={
     if(loseResponse){loseResponse=false;throw new Error('response lost after commit');}return result;
   },
 };
-const auth={currentUser:{uid:'user'}},storageData=new Map(),storage={setItem:(key,value)=>storageData.set(key,value),removeItem:key=>storageData.delete(key)};
+const auth={currentUser:{uid:'user'}},storageData=new Map(),storage={getItem:key=>storageData.get(key)??null,setItem:(key,value)=>storageData.set(key,value),removeItem:key=>storageData.delete(key)};
 const conflicts=[];
 const app=()=>createClinicalRuntime(sdk,{db:{},auth,app:'documents',storage,onConflict:error=>conflicts.push(error)});
 const scope={officeId:'office',childId:'child',date:'2026-12-03'},key=recordKey(scope),canon='communicationRecords/'+key;
@@ -35,12 +35,12 @@ assert.equal(data.get(rowPath).content.futurePlan,'元の予定','legacy body is
 assert.equal((await a.getDoc(ref(rowPath))).data().content.futurePlan,'入力中の予定');
 const b=app();await b.getDoc(ref(rowPath));
 await a.saveShared(scope,{body:'新版'},a.baseRevision(scope));
-await assert.rejects(b.saveShared(scope,{futurePlan:'古い版からの保存'},b.baseRevision(scope)),error=>error.code==='clinical-conflict');
-assert.equal(data.get(canon).fields.futurePlan,'入力中の予定');
-const failed=conflicts.at(-1);await b.resolve(failed.id,'draft');
+const beforeDisjoint=conflicts.length;
+await b.saveShared(scope,{futurePlan:'古い版からの保存'},b.baseRevision(scope));
+assert.equal(conflicts.length,beforeDisjoint,'different fields merge without a prompt');
 assert.equal(data.get(canon).fields.body,'新版');assert.equal(data.get(canon).fields.futurePlan,'古い版からの保存');
 assert.ok(storageData.size>0,'original conflict candidates remain retained');
-console.log('PASS: existing disagreements do not auto-migrate; explicit choice; shared reads; stale revision stops; both candidates retained');
+console.log('PASS: existing disagreements do not auto-migrate; explicit choice; shared reads; disjoint fields merge; original candidates are retained');
 
 const c=app();await c.getDoc(ref(rowPath));
 const beforeShared=copy(data.get(canon));const writes=history.length;
