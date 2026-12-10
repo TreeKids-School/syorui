@@ -97,6 +97,7 @@ export const SupportImplementationRow = React.memo(({
   return (
     <div
       data-support-record
+      data-support-date={row.date}
       data-archived={row.archived?'true':'false'}
       data-result-verified={row.content.isVerified?'true':'false'}
       data-support-chosen={row.content.supportContent?.length?'true':'false'}

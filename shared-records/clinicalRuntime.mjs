@@ -24,14 +24,17 @@ function leafEntries(data,prefix=''){
   });
 }
 const getPath=(data,path)=>path.split('.').reduce((value,key)=>value?.[key],data);
-export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,onConflict=()=>{},onSaved=()=>{}}){
+export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,initialEvidenceScope=()=>true,onConflict=()=>{},onSaved=()=>{}}){
   const bases=new Map(),recordBases=new Map(),records=new Map(),months=new Map(),inflight=new Map();
   const conflicts=new Map(), observedBases=new Map();
-  const cleanSnapshots=new WeakMap(),documentBases=new WeakMap(),committedDocuments=new WeakMap();
+  const initialBases=new Map(),initialViews=new Map(),initialReads=new Map();
+  const requestBindings=new Map();
+  const initialMonthReads=new Map();
+  const cleanSnapshots=new WeakMap(),documentBases=new WeakMap(),committedDocuments=new WeakMap(),initialReadMaps=new WeakMap();
   let account='',nextId=0,selectedOffice='';
-  const uid=()=>{const current=auth.currentUser?.uid||'';if(current!==account){bases.clear();recordBases.clear();records.clear();months.clear();inflight.clear();conflicts.clear();observedBases.clear();account=current;}if(!current)throw err('clinical-auth','ログインを確認してください。');return current;};
+  const uid=()=>{const current=auth.currentUser?.uid||'';if(current!==account){bases.clear();recordBases.clear();records.clear();months.clear();inflight.clear();conflicts.clear();observedBases.clear();initialBases.clear();initialViews.clear();initialReads.clear();requestBindings.clear();initialMonthReads.clear();account=current;}if(!current)throw err('clinical-auth','ログインを確認してください。');return current;};
   const refFor=scope=>sdk.doc(db,'communicationRecords',recordKey(scope));
-  const capture=(ref,data)=>{uid();if(!bases.has(ref.path))bases.set(ref.path,{data:copyPlain(data)||null,revision:data?._clinicalRevision||0});};
+  const capture=(ref,data,initialByScope)=>{uid();if(!bases.has(ref.path))bases.set(ref.path,{data:copyPlain(data)||null,revision:data?._clinicalRevision||0,initialByScope});};
   function rememberBase(record){
     const key=recordKey(record.scope)+'@'+record.revision;
     if(observedBases.has(key))return;
@@ -49,33 +52,48 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
     })().finally(()=>inflight.delete(key)));
     return inflight.get(key);
   }
-  function projectData(ref,data,officeHint=selectedOffice){
+  function sourceScopes(ref,data,officeHint=selectedOffice){
+    if(!data)return [];
+    if(ref.parent.id==='daily_reports'){const scope=rowScope(data);return scope?[scope]:[];}
+    if(ref.parent.id==='reports')return [...new Set([...Object.keys(data.results||{}),...(data.children||[]).map(child=>child.id).filter(Boolean)])].map(childId=>reportScope(ref.id,{...data,officeId:data.officeId||ref.id.slice(0,-11)||officeHint},childId)).filter(Boolean);
+    if(ref.parent.id==='tree_communications'){const scope=reportScope(ref.id,{...data,officeId:data.officeId||ref.id.slice(0,-11)||officeHint},ref.path.split('/')[1]);return scope?[scope]:[];}
+    return [];
+  }
+  function initialFields(scope,readBases=initialViews){return readBases?.get(recordKey(scope))?.fields||{};}
+  function projectData(ref,data,officeHint=selectedOffice,readBases=initialViews){
     if(!data)return data;
     if(ref.parent.id==='daily_reports'){
       const scope=rowScope(data);if(!scope)return data;
       if(!recordBases.has(recordKey(scope)))recordBases.set(recordKey(scope),records.get(recordKey(scope))||null);
       const record=records.get(recordKey(scope));
       const detached=data._sharedScope&&recordKey(data._sharedScope)!==recordKey(scope);
-      return record||detached?{...data,externalInfo:text(record?.fields.body),content:{...data.content,externalInfo:text(record?.fields.body),futurePlan:text(record?.fields.futurePlan)}}:data;
+      if(record||detached)return {...data,externalInfo:text(record?.fields.body),content:{...data.content,externalInfo:text(record?.fields.body),futurePlan:text(record?.fields.futurePlan)}};
+      const fields={body:text(data.content?.externalInfo??data.externalInfo),futurePlan:text(data.content?.futurePlan),...initialFields(scope,readBases)};
+      return {...data,externalInfo:fields.body,content:{...data.content,externalInfo:fields.body,futurePlan:fields.futurePlan}};
     }
     if(ref.parent.id==='reports'){
       const result={...data,results:{...data.results}};
       const date=ref.id.match(/(20\d{2}-\d{2}-\d{2})$/)?.[1],officeId=data.officeId||ref.id.slice(0,-11)||officeHint;
       if(date&&officeId)for(const childId of new Set([...Object.keys(data.results||{}),...(data.children||[]).map(child=>child.id).filter(Boolean)])){const key=recordKey({officeId,childId,date});if(!recordBases.has(key))recordBases.set(key,records.get(key)||null);}
+      if(date&&officeId)for(const scope of sourceScopes(ref,data,officeHint)){const fields=initialFields(scope,readBases),id=scope.childId;result.results[id]={...result.results[id],...(Object.hasOwn(fields,'body')?{D:fields.body}:{}),...(Object.hasOwn(fields,'futurePlan')?{futurePlan:fields.futurePlan,future_plan:fields.futurePlan}:{})};}
       if(date&&officeId)for(const record of records.values())if(record.scope.date===date&&record.scope.officeId===officeId){const id=record.scope.childId;result.results[id]={...result.results[id],D:text(record.fields.body),futurePlan:text(record.fields.futurePlan),future_plan:text(record.fields.futurePlan),__revision:record.revision};}
       return result;
     }
     if(ref.parent.id==='tree_communications'){
       const childId=ref.path.split('/')[1],scope=reportScope(ref.id,{...data,officeId:data.officeId||ref.id.slice(0,-11)||officeHint},childId),record=scope&&records.get(recordKey(scope));
-      return record?{...data,tree_comm_text:text(record.fields.body),future_plan:text(record.fields.futurePlan),futurePlan:text(record.fields.futurePlan),...(data.results?{results:{...data.results,[childId]:{...data.results[childId],D:text(record.fields.body)}}}:{})}:data;
+      if(record)return {...data,tree_comm_text:text(record.fields.body),future_plan:text(record.fields.futurePlan),futurePlan:text(record.fields.futurePlan),...(data.results?{results:{...data.results,[childId]:{...data.results[childId],D:text(record.fields.body)}}}:{})};
+      const fields=scope&&initialFields(scope,readBases);
+      return fields?{...data,...(Object.hasOwn(fields,'body')?{tree_comm_text:fields.body}:{}),...(Object.hasOwn(fields,'futurePlan')?{future_plan:fields.futurePlan,futurePlan:fields.futurePlan}:{})}:data;
     }
     return data;
   }
   function projected(snapshot,officeHint){
     const data=snapshot.exists()?snapshot.data():null;
-    capture(snapshot.ref,data);
-    const wrapped=new Proxy(snapshot,{get(target,key){if(key==='data')return ()=>projectData(snapshot.ref,copyPlain(data),officeHint);const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
-    if(snapshot.ref.parent.id==='daily_reports')cleanSnapshots.set(wrapped,{actor:uid(),owner:auth.currentUser,ref:snapshot.ref,data:copyPlain(data),metadata:{...snapshot.metadata}});
+    const initialByScope=new Map(sourceScopes(snapshot.ref,data,officeHint).map(scope=>[recordKey(scope),initialViews.get(recordKey(scope))]));
+    capture(snapshot.ref,data,initialByScope);
+    const wrapped=new Proxy(snapshot,{get(target,key){if(key==='data')return ()=>projectData(snapshot.ref,copyPlain(data),officeHint,initialByScope);const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
+    initialReadMaps.set(wrapped,initialByScope);
+    if(snapshot.ref.parent.id==='daily_reports')cleanSnapshots.set(wrapped,{actor:uid(),owner:auth.currentUser,ref:snapshot.ref,data:copyPlain(data),initialByScope,metadata:{...snapshot.metadata}});
     return wrapped;
   }
   function checkDocumentOwner(entry){
@@ -123,7 +141,7 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
     checkDocumentOwner(entry);
     return makeDocumentBase(entry);
   }
-  async function decorate(snapshot,officeHint=selectedOffice){
+  async function decorate(snapshot,officeHint=selectedOffice,refreshInitial=false){
     const docs=snapshot.docs||[snapshot],scopes=new Set();
     for(const item of docs){const data=item.exists()?item.data():null;if(!data)continue;
       let officeId=data.officeId,month=data.planMonth||dateValue(data.date).slice(0,7);
@@ -131,24 +149,67 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
       if(['daily_reports','reports','tree_communications'].includes(item.ref.parent.id)&&officeId&&month)scopes.add(officeId+'|'+month);
     }
     await Promise.all([...scopes].map(key=>loadMonth(...key.split('|'))));
+    const initialScopes=new Map();
+    for(const item of docs)for(const scope of sourceScopes(item.ref,item.exists()?item.data():null,officeHint))if(!records.has(recordKey(scope))&&initialEvidenceScope(scope,item.ref)===true)initialScopes.set(recordKey(scope),scope);
+    await Promise.all([...initialScopes.values()].map(scope=>readInitialEvidence(scope,docs,refreshInitial)));
     if(officeHint&&selectedOffice!==officeHint)throw err('clinical-scope','読込中に事業所が変わりました。');
     if(!snapshot.docs)return projected(snapshot,officeHint);
     const wrapped=snapshot.docs.map(item=>projected(item,officeHint));
     return new Proxy(snapshot,{get(target,key){if(key==='docs')return wrapped;if(key==='forEach')return callback=>wrapped.forEach(callback);const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;}});
   }
-  async function legacyRefs(scope){
-    const snapshot=await sdk.getDocsFromServer(sdk.query(sdk.collection(db,'daily_reports'),sdk.where('officeId','==',scope.officeId),sdk.where('childId','==',scope.childId),sdk.where('planMonth','==',scope.date.slice(0,7))));
+  async function legacyRefs(scope,reuseMonth=false){
+    const monthKey=uid()+':'+scope.officeId+':'+scope.childId+':'+scope.date.slice(0,7);
+    const cached=initialMonthReads.get(monthKey);
+    let promise=reuseMonth&&cached&&Date.now()-cached.at<30_000?cached.promise:null;
+    if(!promise){promise=sdk.getDocsFromServer(sdk.query(sdk.collection(db,'daily_reports'),sdk.where('officeId','==',scope.officeId),sdk.where('childId','==',scope.childId),sdk.where('planMonth','==',scope.date.slice(0,7))));if(reuseMonth){const entry={at:Date.now(),promise};initialMonthReads.set(monthKey,entry);promise.catch(()=>{if(initialMonthReads.get(monthKey)===entry)initialMonthReads.delete(monthKey);});}}
+    const snapshot=await promise;
     return [...[scope.date,scope.officeId+'_'+scope.date].flatMap(id=>[sdk.doc(db,'reports',id),sdk.doc(db,'children',scope.childId,'app_categories','書類管理','tree_communications',id)]),
       ...snapshot.docs.filter(item=>dateValue(item.data().date)===scope.date).map(item=>item.ref)];
   }
   function legacyFields(path,value,scope){
     const collection=path.split('/').at(-2);
-    return collection==='daily_reports'?{body:text(value.content?.externalInfo||value.externalInfo),futurePlan:text(value.content?.futurePlan)}:
+    return collection==='daily_reports'?{body:text(value.content?.externalInfo??value.externalInfo),futurePlan:text(value.content?.futurePlan)}:
       collection==='reports'?{body:text(value.results?.[scope.childId]?.D),futurePlan:text(value.results?.[scope.childId]?.futurePlan??value.results?.[scope.childId]?.future_plan)}:
       {body:text(value.tree_comm_text),futurePlan:text(value.future_plan??value.futurePlan)};
   }
   function eligibleLegacy(value,scope,key){
     return !!value&&(!value.officeId||value.officeId===scope.officeId)&&(!value._sharedScope||recordKey(value._sharedScope)===key);
+  }
+  function initialSource(ref,value,scope){
+    const key=recordKey(scope),actual=ref.parent.id==='daily_reports'&&rowScope(value);
+    const eligible=eligibleLegacy(value,scope,key)&&(ref.parent.id!=='daily_reports'||actual&&recordKey(actual)===key);
+    return {path:ref.path,fields:eligible?legacyFields(ref.path,value,scope):{body:'',futurePlan:''}};
+  }
+  function initialEvidence(scope,sources){
+    const sorted=[...sources].sort((a,b)=>a.path.localeCompare(b.path)),fields={};
+    for(const field of sharedKeys){const values=[...new Set(sorted.map(source=>source.fields[field]).filter(Boolean))];if(values.length<=1)fields[field]=values[0]||'';}
+    return {scope:clone(scope),sources:copyPlain(sorted),fields};
+  }
+  async function readInitialEvidence(scope,known=[],force=false){
+    const key=recordKey(scope),actor=uid(),owner=auth.currentUser,office=selectedOffice;
+    const relevant=known.filter(item=>sourceScopes(item.ref,item.exists()?item.data():null,office).some(value=>recordKey(value)===key));
+    const cached=initialViews.get(key);
+    if(!force&&cached&&relevant.every(item=>equal(initialSource(item.ref,item.exists()?item.data():null,scope),cached.sources.find(source=>source.path===item.ref.path))))return cached;
+    if(initialReads.has(key)){const pending=initialReads.get(key);if(!known.length)return pending;await pending;return readInitialEvidence(scope,known,force);}
+    const promise=(async()=>{
+      const refs=await legacyRefs(scope,true),knownByPath=new Map(known.map(item=>[item.ref.path,item]));
+      for(const item of relevant)if(!refs.some(ref=>ref.path===item.ref.path))refs.push(item.ref);
+      const sources=await Promise.all(refs.map(async ref=>{const snapshot=knownByPath.get(ref.path)||await sdk.getDocFromServer(ref);return initialSource(ref,snapshot.exists()?snapshot.data():null,scope);}));
+      if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');
+      if(office&&selectedOffice!==office)throw err('clinical-scope','読込中に事業所が変わりました。');
+      const evidence=initialEvidence(scope,sources);initialViews.set(key,evidence);
+      if(!initialBases.has(key))initialBases.set(key,evidence);
+      return evidence;
+    })().finally(()=>{if(initialReads.get(key)===promise)initialReads.delete(key);});
+    initialReads.set(key,promise);return promise;
+  }
+  function initialSourceChanged(before,after,field){
+    const old=new Map((before||[]).map(source=>[source.path,text(source.fields[field])]));
+    const current=new Map((after||[]).map(source=>[source.path,text(source.fields[field])]));
+    const oldValues=new Set([...old.values()].filter(Boolean));
+    for(const [path,value]of old)if(value!==(current.get(path)||''))return true;
+    for(const [path,value]of current)if(!old.has(path)&&value&&!oldValues.has(value))return true;
+    return false;
   }
   const remembered=new Map();
   const draftKey=request=>{const scope=request.edits.find(edit=>edit.scope)?.scope;return 'clinical-pending-v1:'+request.actor+':'+app+':'+(scope?recordKey(scope):'metadata')+':'+request.id;};
@@ -175,7 +236,7 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
         checkDocumentOwner(entry);
         if(ref.parent.id!=='daily_reports'||entry.ref.path!==ref.path)throw err('clinical-scope','編集基準と保存先の書類が一致しません。');
         if(operation.args)throw err('clinical-patch','書類の編集基準には通常の変更項目を指定してください。');
-        base={data:entry.data,revision:entry.revision};
+        base={data:entry.data,revision:entry.revision,initialByScope:entry.initialByScope};
       }
       if(operation.args){
         // Variadic FieldPath is used only for the existing lock fields. A body
@@ -196,6 +257,7 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
         const source=base?.data;
         if(!base&&method!=='set')throw err('clinical-base','保存前に対象の書類を読み込んでください。');
         const next={...source,...data},scope=rowScope(next||source);recordKey(scope);
+        const first=base?.initialByScope?.get(recordKey(scope))||initialBases.get(recordKey(scope));
         const oldScope=source&&rowScope(source);
         if(oldScope&&oldScope.childId!==scope.childId||oldScope&&oldScope.officeId!==scope.officeId)throw err('clinical-scope','保存先の児童・事業所は変更できません。');
         // A date change is metadata, never a request to copy the prior body/plan.
@@ -210,14 +272,14 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
             if(typeof value!=='string'||value.length>100_000)throw err('clinical-patch','本文と今後の予定の形式・長さを確認してください。');
             if(moving)continue;
             const canonical=recordBases.get(recordKey(scope));
-            const previous=canonical?text(canonical.fields[shared]):text(shared==='body'?source?.content?.externalInfo||source?.externalInfo:source?.content?.futurePlan);
+            const previous=canonical?text(canonical.fields[shared]):Object.hasOwn(first?.fields||{},shared)?first.fields[shared]:text(shared==='body'?source?.content?.externalInfo??source?.externalInfo:source?.content?.futurePlan);
             // An import supplies only its explicitly selected shared fields.
             // Restoring an old value still needs the preview's revision check.
             if(text(value)!==previous||expects?.has(recordKey(scope)))patch[shared]=text(value);
           }else if(!equal(getPath(source,path),value))own[path]=value;
         }
         if(method==='delete'||Object.keys(own).length||Object.keys(patch).length)edits.push({ref,method:method==='delete'?'delete':'clinicalRow',data:own,scope,oldScope,patch,
-          expected:base?.data?{revision:base.revision,data:base.data}:null,...(fieldBases?.has(recordKey(scope))?{baseFields:fieldBases.get(recordKey(scope))}:{}),expectedRevision:expects?.get(recordKey(scope))??recordBases.get(recordKey(scope))?.revision??0});
+          expected:base?.data?{revision:base.revision,data:base.data}:null,...(first?{initialEvidence:first}:{}),...(fieldBases?.has(recordKey(scope))?{baseFields:fieldBases.get(recordKey(scope))}:{}),expectedRevision:expects?.get(recordKey(scope))??recordBases.get(recordKey(scope))?.revision??0});
         continue;
       }
       // Old mirrors must not be a second save window. Only explicitly changed
@@ -228,8 +290,9 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
         if(match){const scope=reportScope(ref.id,{...base?.data,...data},match[1]);recordKey(scope);
           if(!base)throw err('clinical-base','編集開始時の本文を確認できません。');
           const field=match[2]==='D'?'body':'futurePlan',canonical=recordBases.get(recordKey(scope));
-          const previous=canonical?text(canonical.fields[field]):text(getPath(base.data,path));
-          if(text(value)!==previous||expects?.has(recordKey(scope)))edits.push({method:'shared',scope,patch:{[field]:text(value)},expectedRevision:expects?.get(recordKey(scope))??canonical?.revision??0});
+          const first=base?.initialByScope?.get(recordKey(scope))||initialBases.get(recordKey(scope));
+          const previous=canonical?text(canonical.fields[field]):Object.hasOwn(first?.fields||{},field)?first.fields[field]:text(getPath(base.data,path));
+          if(text(value)!==previous||expects?.has(recordKey(scope)))edits.push({method:'shared',scope,patch:{[field]:text(value)},...(first?{initialEvidence:first}:{}),...(fieldBases?.has(recordKey(scope))?{baseFields:fieldBases.get(recordKey(scope))}:{}),expectedRevision:expects?.get(recordKey(scope))??canonical?.revision??0});
         }else if(ref.parent.id==='tree_communications'&&['tree_comm_text','future_plan','futurePlan'].includes(path)){
           throw err('clinical-legacy-write','旧共有先への本文保存を止めました。共通の保存窓口を使用してください。');
         }else if(!equal(getPath(base?.data,path),value))own[path]=value;
@@ -240,11 +303,13 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
   }
   async function execute(request,verify=async()=>{}){
     const executionOwner=auth.currentUser;
+    let rowNoops=new Map();
     if(request.edits.length)rememberDraft(request);
     const submitted=request;
     const submittedDraft=storage?.getItem(draftKey(submitted));
     try{
       const result=await sdk.runTransaction(db,async tx=>{
+        rowNoops=new Map();
         if(uid()!==request.actor)throw err('clinical-auth','アカウントが変わりました。');
         await verify(tx);
         if(!request.edits.length)return [];
@@ -254,12 +319,26 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
         }
         rememberDraft(request);
         const scopeMap=new Map();
-        for(const edit of request.edits)if(edit.scope){const key=recordKey(edit.scope);if(!scopeMap.has(key))scopeMap.set(key,{scope:edit.scope,patch:{},expectedRevision:edit.expectedRevision});const entry=scopeMap.get(key);if(Object.keys(edit.patch||{}).length){if(Object.keys(entry.patch).length&&entry.expectedRevision!==edit.expectedRevision)throw err('clinical-base','保存する欄の編集開始時点が一致しません。再読込してください。');entry.expectedRevision=edit.expectedRevision;for(const field of Object.keys(edit.patch))if(typeof edit.baseFields?.[field]==='string')(entry.baseFields??={})[field]=edit.baseFields[field];Object.assign(entry.patch,edit.patch);}}
+        for(const edit of request.edits)if(edit.scope){
+          const key=recordKey(edit.scope);
+          if(!scopeMap.has(key))scopeMap.set(key,{scope:edit.scope,patch:{},expectedRevision:edit.expectedRevision});
+          const entry=scopeMap.get(key);
+          if(Object.keys(edit.patch||{}).length){
+            if(Object.keys(entry.patch).length&&entry.expectedRevision!==edit.expectedRevision)throw err('clinical-base','保存する欄の編集開始時点が一致しません。再読込してください。');
+            entry.expectedRevision=edit.expectedRevision;
+            for(const field of Object.keys(edit.patch)){
+              if(Object.hasOwn(entry.patch,field)&&(!equal(entry.patch[field],edit.patch[field])||entry.baseFields?.[field]!==edit.baseFields?.[field]||!equal(entry.initialByField?.[field],edit.initialEvidence)))throw err('clinical-base','同じ欄に異なる保存内容・編集基準が指定されています。');
+              if(typeof edit.baseFields?.[field]==='string')(entry.baseFields??={})[field]=edit.baseFields[field];
+              if(edit.initialEvidence)(entry.initialByField??={})[field]=edit.initialEvidence;
+            }
+            Object.assign(entry.patch,edit.patch);
+          }
+        }
         const legacy=new Map();
         if(verifyDocument)for(const entry of new Map([...scopeMap.values()].map(value=>[value.scope.officeId+'~'+value.scope.childId,value])).values())await verifyDocument(tx,entry.scope);
         if(!scopeMap.size&&!request.edits.some(edit=>edit.method==='updateLeaves'||edit.ref?.parent.id==='monthly_staff_assignments')){for(const edit of request.edits){if(edit.method==='delete')tx.delete(edit.ref);else if(edit.method==='rawUpdate')tx.update(edit.ref,edit.data,...edit.args);else tx[edit.method](edit.ref,edit.data,...(edit.options?[edit.options]:[]));}return [];}
         // Discovery never writes. Every discovered source is re-read by tx.
-        for(const [key,entry]of scopeMap)if(Object.keys(entry.patch).length&&!recordBases.get(key)){
+        for(const [key,entry]of scopeMap)if(Object.keys(entry.patch).length&&entry.expectedRevision===0){
           const refs=await legacyRefs(entry.scope);
           for(const edit of request.edits)if(edit.ref?.parent.id==='daily_reports'&&edit.scope&&recordKey(edit.scope)===key&&!refs.some(ref=>ref.path===edit.ref.path))refs.push(edit.ref);
           legacy.set(key,refs);
@@ -270,6 +349,7 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
         if(receipt.exists()){
           if(receipt.data().signature!==signature)throw err('clinical-request','同じ受付番号を別の内容には使えません。');
           const result=[];
+          rowNoops=new Map(Object.entries(receipt.data().rowNoops||{}));
           for(const value of receipt.data().records||[]){
             const key=recordKey(value.scope),snapshot=await tx.get(refFor(value.scope)),canonical=snapshot.data();
             const oldFields=observedBases.get(key+'@'+value.revision);
@@ -295,44 +375,55 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
               const before=observedBases.get(key+'@'+entry.expectedRevision);
               if(Object.entries(entry.patch).some(([field,value])=>{
                 if(equal(current.fields?.[field],value))return false;
-                if(revision!==entry.expectedRevision&&!before)return true;
+                const initial=entry.expectedRevision===0&&entry.initialByField?.[field]?.fields;
+                if(revision!==entry.expectedRevision&&!before&&!Object.hasOwn(initial||{},field))return true;
                 const editorBase=entry.baseFields?.[field];
                 return editorBase!==undefined?!equal(current.fields?.[field],editorBase):
-                  revision!==entry.expectedRevision&&!equal(current.fields?.[field],before[field]);
+                  revision!==entry.expectedRevision&&!equal(current.fields?.[field],before?before[field]:initial[field]);
               }))throw conflict();
             }
             let carry={};
             if(!current&&legacy.has(key)){
-              const candidates=[];
+              const sources=[];
               for(const ref of legacy.get(key)){
                 const value=(await read(ref)).data();
-                if(!eligibleLegacy(value,entry.scope,key))continue;
-                if(ref.parent.id==='daily_reports'){
-                  const actual=rowScope(value);
-                  if(!actual||actual.officeId!==entry.scope.officeId||actual.childId!==entry.scope.childId||actual.date!==entry.scope.date)continue;
-                }
-                const fields=legacyFields(ref.path,value,entry.scope);
-                if(fields.body||fields.futurePlan)candidates.push({path:ref.path,fields});
+                sources.push(initialSource(ref,value,entry.scope));
               }
+              const evidence=initialEvidence(entry.scope,sources),candidates=evidence.sources.filter(source=>source.fields.body||source.fields.futurePlan);
               const bootstrap=request.bootstrap?.[key];
-              // Recompare all contributing text, including sources not selected.
-              // If it changed, show a fresh comparison and keep the typed draft.
-              const same=bootstrap&&equal(candidates,bootstrap.candidates);
-              const choices=same?bootstrap.choices:{};
-              let undecided=null;
+              const shown=bootstrap?.sources||bootstrap?.candidates,choices=bootstrap?.choices||{},validChoices={},validApprovedEdits=[];
+              let undecided=null,reason='different-sources';
               for(const field of sharedKeys){
-                if(Object.hasOwn(entry.patch,field))continue;
                 const values=[...new Set(candidates.map(item=>item.fields[field]).filter(Boolean))];
-                if(values.length===1)carry[field]=values[0];
-                else if(values.length>1){
-                  if(values.includes(choices[field]))carry[field]=choices[field];
-                  else undecided??=field;
-                }
+                const edited=Object.hasOwn(entry.patch,field),approved=shown&&!initialSourceChanged(shown,evidence.sources,field);
+                const choiceAvailable=evidence.sources.some(source=>source.fields[field]===choices[field]);
+                const editedApproved=edited&&approved&&bootstrap?.approvedEdits?.includes(field);
+                if(approved&&Object.hasOwn(choices,field)&&choiceAvailable)validChoices[field]=choices[field];
+                if(editedApproved)validApprovedEdits.push(field);
+                if(values.length>1&&!editedApproved&&(!approved||!choiceAvailable))undecided??=field;
+                if(edited){
+                  const sameFinal=values.length<=1&&entry.patch[field]===(values[0]||'');
+                  if(!approved&&!sameFinal){
+                    const before=entry.initialByField?.[field],displayed=entry.baseFields?.[field];
+                    if(before&&recordKey(before.scope)!==key)throw err('clinical-scope','初回の編集基準と保存先が一致しません。');
+                    const changed=before&&initialSourceChanged(before.sources,evidence.sources,field);
+                    const staleDisplay=displayed!==undefined&&Object.hasOwn(before?.fields||{},field)&&displayed!==before.fields[field];
+                    const missingBase=!before&&(values.length>0||displayed!==undefined&&displayed!==(values[0]||''));
+                    if(changed||staleDisplay||missingBase){undecided??=field;reason=missingBase?'missing-base':'source-changed';}
+                  }
+                }else if(Object.hasOwn(choices,field)&&!approved&&!(values.length<=1&&choices[field]===(values[0]||''))){undecided??=field;reason='source-changed';}
+                else if(values.length===1)carry[field]=values[0];
+                else if(values.length>1&&approved&&choiceAvailable)carry[field]=choices[field];
               }
-              if(candidates.length&&(!same||undecided)){
-                const options=undecided?candidates.filter((item,index)=>item.fields[undecided]&&candidates.findIndex(row=>row.fields[undecided]===item.fields[undecided])===index):candidates;
-                const label=undecided==='body'?'通信本文':'今後の予定';
-                throw err('clinical-initial-choice',undecided?'引き継ぐ「'+label+'」を選んでください。ほかの欄は個別に引き継ぎます。':'初回の共有保存を確認してください。片方にだけある内容は引き継ぎます。',{scope:entry.scope,candidates:options,allCandidates:candidates,choices,field:undecided,draft:entry.patch});
+              if(undecided){
+                const proof=entry.initialByField?.[undecided];
+                const cleared=evidence.sources.filter(source=>!source.fields[undecided]&&proof?.sources.some(before=>before.path===source.path&&before.fields[undecided]));
+                const pool=candidates.length?[...candidates,...cleared]:evidence.sources;
+                const options=pool.filter((item,index)=>pool.findIndex(row=>row.fields[undecided]===item.fields[undecided])===index);
+                const label=undecided==='body'?'通信本文':'今後の予定',editedField=Object.hasOwn(entry.patch,undecided);
+                throw err('clinical-initial-choice',reason==='source-changed'?'編集中に「'+label+'」の元の内容が変わりました。下書きを残して確認してください。':reason==='missing-base'?'「'+label+'」の編集開始時点を確認できません。元の内容と下書きを確認してください。':'保存先に異なる「'+label+'」があります。内容を確認してください。',{
+                  scope:entry.scope,candidates:options,allCandidates:candidates,initialSources:evidence.sources,choices:validChoices,approvedEdits:validApprovedEdits,field:undecided,editedField,reason,draft:entry.patch
+                });
               }
             }
             const fields={body:'',futurePlan:'',...current?.fields,...carry,...entry.patch};
@@ -343,7 +434,14 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
         }
         for(const edit of request.edits)if(edit.method==='clinicalRow'||edit.ref?.parent.id==='daily_reports'&&edit.method==='delete'){
           const snapshot=await read(edit.ref),current=snapshot.exists()?snapshot.data():null;
-          if((current?._clinicalRevision||0)!==(edit.expected?.revision||0)||!equal(comparable(current),comparable(edit.expected?.data||null)))throw err('clinical-row-conflict','書類の行が更新されています。入力と最新版を残して保存を停止しました。',{scope:edit.scope,path:edit.ref.path,latest:current,draft:edit.data});
+          if((current?._clinicalRevision||0)!==(edit.expected?.revision||0)||!equal(comparable(current),comparable(edit.expected?.data||null))){
+            // Accept an exact business-value replay, never a partial match.
+            const desired=copyPlain(edit.expected?.data||{});
+            for(const [path,value]of Object.entries(edit.data||{})){const parts=path.split('.');let node=desired;for(const part of parts.slice(0,-1))node=node[part]||={};node[parts.at(-1)]=value;}
+            const business=value=>{const result=comparable(value);if(result)delete result._clinicalRevision;return result;};
+            if(edit.method==='clinicalRow'&&current&&equal(business(current),business(desired)))rowNoops.set(edit.ref.path,copyPlain(current));
+            else throw err('clinical-row-conflict','書類の行が更新されています。入力と最新版を残して保存を停止しました。',{scope:edit.scope,path:edit.ref.path,latest:current,draft:edit.data});
+          }
         }
         for(const edit of request.edits)if(edit.method==='updateLeaves'){
           const snapshot=await read(edit.ref),current=snapshot.data()||{};
@@ -409,6 +507,7 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
         for(const edit of request.edits){
           if(edit.method==='shared')continue;
           if(edit.method==='clinicalRow'){
+            if(rowNoops.has(edit.ref.path))continue;
             const patch={...edit.data,_clinicalRevision:(edit.expected?.revision||0)+1,updatedAt:sdk.serverTimestamp()};
             // Never store another copy of the shared body/future plan.
             if(edit.expected)tx.update(edit.ref,patch);else{const data={};for(const [path,value]of Object.entries(patch)){const parts=path.split('.');let node=data;for(const part of parts.slice(0,-1))node=node[part]||=( {} );node[parts.at(-1)]=value;}tx.set(edit.ref,data);}
@@ -433,7 +532,7 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
           receipts.push({...receiptValue,fields:changed});}
         for(const value of observed){const {updatedAt,fields,...metadata}=value;receipts.push({...metadata,fields:{}});}
         taskWrites.forEach(write=>write());
-        tx.set(receiptRef,{signature,actor:request.actor,app:request.app,records:receipts,at:sdk.serverTimestamp()});
+        tx.set(receiptRef,{signature,actor:request.actor,app:request.app,records:receipts,...(rowNoops.size?{rowNoops:Object.fromEntries(rowNoops)}:{}),at:sdk.serverTimestamp()});
         return [...saved,...observed];
       });
       result?.forEach(value=>{
@@ -445,6 +544,10 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
       });
       const documents=new Map();
       for(const edit of request.edits)if(edit.ref?.parent.id==='daily_reports'){
+        if(rowNoops.has(edit.ref.path)){
+          const next=rowNoops.get(edit.ref.path);bases.set(edit.ref.path,{data:copyPlain(next),revision:next._clinicalRevision||0});
+          documents.set(edit.ref.path,{actor:request.actor,owner:executionOwner,before:copyPlain(edit.expected?.data),after:copyPlain(next),revision:next._clinicalRevision||0,origins:new Set()});continue;
+        }
         // The next local operation starts at the committed revision, without
         // reading or accepting an unrelated newer record as its editing base.
         if(edit.method==='delete')bases.delete(edit.ref.path);
@@ -476,31 +579,42 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
       }
       if(proof&&equal(comparable(proof.before),comparable(entry.data)))proof.origins.add(handle);
     }
+    requestBindings.delete(request.id);
     return result;
   }
   const runtime={
+    async prepareInitialScope(scope){
+      recordKey(scope);const actor=uid(),owner=auth.currentUser,office=selectedOffice;
+      if(office&&office!==scope.officeId)throw err('clinical-scope','編集対象の事業所が一致しません。');
+      await loadMonth(scope.officeId,scope.date.slice(0,7));
+      if(!records.has(recordKey(scope)))await readInitialEvidence(scope,[],true);
+      if(auth.currentUser!==owner||auth.currentUser?.uid!==actor||office&&selectedOffice!==office)throw err('clinical-auth','編集対象の準備中にログイン状態か事業所が変わりました。');
+    },
     decorate,loadMonth,projectData,setOffice:officeId=>{selectedOffice=officeId||'';},record:scope=>records.get(recordKey(scope)),baseRevision:scope=>recordBases.get(recordKey(scope))?.revision||0,
     ingest:values=>values.forEach(acceptRecord),
     recordsFor:(officeId,childId,month)=>[...records.values()].filter(value=>value.officeId===officeId&&value.childId===childId&&value.month===month),
     fieldMap:(officeId,childId,month,field)=>Object.fromEntries([...records.values()].filter(value=>value.officeId===officeId&&value.childId===childId&&value.month===month).map(value=>[Number(value.date.slice(5,7))+'月'+Number(value.date.slice(8))+'日',text(value.fields[field])])),
     acceptCleanDocument,advanceDocumentBase,acceptCreatedDocument,
     acceptCleanRead:scope=>{const value=records.get(recordKey(scope));if(value)recordBases.set(recordKey(scope),value);},
-    async getDoc(ref){const office=selectedOffice,actor=uid(),owner=auth.currentUser,snapshot=await sdk.getDocFromServer(ref);if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');const result=await decorate(snapshot,office);if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');return result;},
-    async getDocs(query){const office=selectedOffice,actor=uid(),owner=auth.currentUser,snapshot=await sdk.getDocsFromServer(query);if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');const result=await decorate(snapshot,office);if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');return result;},
+    async getDoc(ref){const office=selectedOffice,actor=uid(),owner=auth.currentUser,snapshot=await sdk.getDocFromServer(ref);if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');const result=await decorate(snapshot,office,true);if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');return result;},
+    async getDocs(query){const office=selectedOffice,actor=uid(),owner=auth.currentUser,snapshot=await sdk.getDocsFromServer(query);if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');const result=await decorate(snapshot,office,true);if(auth.currentUser?.uid!==actor||auth.currentUser!==owner)throw err('clinical-auth','読込中にアカウントが変わりました。');return result;},
     async commit(operations,verify,expectedRevisions,fieldBases){
       const request=makeRequest(operations,expectedRevisions,undefined,fieldBases),owner=auth.currentUser;
+      requestBindings.set(request.id,{operations,owner});
       return bindSubmittedDocumentBases(await execute(request,verify),operations,request,owner);
     },
     async transact(callback){
       const request={id:globalThis.crypto.randomUUID(),actor:uid(),app,edits:[]};let prepared=false,result;
       const verify=async tx=>{
         const operations=[],transactionBases=new Map();
-        const proxy={get:async ref=>{const snapshot=await tx.get(ref),data=snapshot.exists()?snapshot.data():null;transactionBases.set(ref.path,{data,revision:data?._clinicalRevision||0});return snapshot;},set:(ref,data,options)=>{operations.push({method:'set',ref,data,options});return proxy;},update:(ref,data,...args)=>{operations.push({method:'update',ref,data,...(args.length?{args}:{})});return proxy;},delete:ref=>{operations.push({method:'delete',ref});return proxy;}};
+        const proxy={get:async ref=>{const snapshot=await tx.get(ref),data=snapshot.exists()?snapshot.data():null,wrapped=await decorate(snapshot,selectedOffice);transactionBases.set(ref.path,{data,revision:data?._clinicalRevision||0,initialByScope:initialReadMaps.get(wrapped)});return wrapped;},set:(ref,data,options)=>{operations.push({method:'set',ref,data,options});return proxy;},update:(ref,data,...args)=>{operations.push({method:'update',ref,data,...(args.length?{args}:{})});return proxy;},delete:ref=>{operations.push({method:'delete',ref});return proxy;}};
         result=await callback(proxy);
         // Lease/chat callbacks already check their fresh transactional read.
         // Re-run metadata operations on SDK retries, preserving shared text's
         // original editing revision rather than accepting a newer body base.
-        if(!prepared||!request.edits.some(edit=>edit.scope)){request.edits=makeRequest(operations,undefined,transactionBases).edits;prepared=true;}
+        if(!prepared||!request.edits.some(edit=>edit.scope)){
+          request.edits=makeRequest(operations,undefined,transactionBases).edits;prepared=true;
+        }
       };
       await execute(request,verify);return result;
     },
@@ -508,7 +622,9 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
       recordKey(scope);
       if(Object.keys(patch).some(key=>!sharedKeys.has(key)||typeof patch[key]!=='string'))throw err('clinical-patch','共有項目を確認してください。');
       const related=makeRequest(relatedOperations);
-      const request={...related,edits:[{method:'shared',scope:clone(scope),patch:clone(patch),expectedRevision,...(baseFields?{baseFields:copyPlain(baseFields)}:{})},...related.edits]},owner=auth.currentUser;
+      const key=recordKey(scope),first=relatedOperations.map(operation=>documentBases.get(operation.documentBase)?.initialByScope?.get(key)).find(Boolean)||initialBases.get(key);
+      const request={...related,edits:[{method:'shared',scope:clone(scope),patch:clone(patch),expectedRevision,...(first?{initialEvidence:copyPlain(first)}:{}),...(baseFields?{baseFields:copyPlain(baseFields)}:{})},...related.edits]},owner=auth.currentUser;
+      requestBindings.set(request.id,{operations:relatedOperations,owner});
       return bindSubmittedDocumentBases(await execute(request,verify),relatedOperations,request,owner);
     },
     async resolve(id,choice,candidate){
@@ -517,23 +633,43 @@ export function createClinicalRuntime(sdk,{db,auth,app,storage,verifyDocument,on
       if(choice==='latest'){
         // Keep the original request in scoped local storage as an alternative.
         const latest=error.details.latest;if(latest?.scope){records.set(key,latest);recordBases.set(key,latest);}
+        if(error.code==='clinical-initial-choice'&&error.details.initialSources)initialViews.set(key,initialEvidence(scope,error.details.initialSources));
         if(error.details.path){const ref=sdk.doc(db,error.details.path);bases.set(ref.path,{data:latest,revision:latest?._clinicalRevision||0});}
         conflicts.delete(id);onSaved({...request,discardedDraft:true});return;
       }
       const retry={...request,id:globalThis.crypto.randomUUID()};
       if(error.code==='clinical-initial-choice'){
-        const selected=error.details.candidates[candidate];if(!selected)throw err('clinical-resolution','既存の候補を選択してください。');
         const field=error.details.field;
+        if(!['draft','candidate'].includes(choice))throw err('clinical-resolution','保存する文章を選択してください。');
+        const selected=error.details.candidates[candidate];
+        if((choice==='candidate'||!error.details.editedField)&&!selected)throw err('clinical-resolution','既存の候補を選択してください。');
+        if(choice==='candidate'&&error.details.editedField){
+          retry.edits=retry.edits.map(edit=>edit.scope&&recordKey(edit.scope)===key&&Object.hasOwn(edit.patch||{},field)?{...edit,patch:{...edit.patch,[field]:selected.fields[field]}}:edit);
+        }
         retry.bootstrap={...retry.bootstrap,[key]:{
-          candidates:error.details.allCandidates,choices:{...error.details.choices,...(field?{[field]:selected.fields[field]}:{})}
+          candidates:error.details.allCandidates,sources:error.details.initialSources,
+          choices:{...error.details.choices,...(field&&!error.details.editedField?{[field]:selected.fields[field]}:{})},
+          approvedEdits:[...new Set([...(error.details.approvedEdits||[]),...(error.details.editedField?[field]:[])])]
         }};
       }else if(error.code==='clinical-conflict'){
+        if(choice!=='draft')throw err('clinical-resolution','入力した内容を使うか最新版を表示してください。');
         retry.edits=retry.edits.map(edit=>edit.scope&&recordKey(edit.scope)===key?{...edit,expectedRevision:error.details.latest?.revision||0,...(edit.baseFields?{baseFields:copyPlain(error.details.latest?.fields||{})}:{})}:edit);
       }else if(error.code==='clinical-row-conflict'||error.code==='clinical-metadata-conflict'){
+        if(choice!=='draft')throw err('clinical-resolution','入力した内容を使うか最新版を表示してください。');
         retry.edits=retry.edits.map(edit=>edit.ref?.path===error.details.path?{...edit,expected:edit.method==='updateLeaves'?error.details.latest:{data:error.details.latest,revision:error.details.latest?._clinicalRevision||0},...(edit.assignmentChanges?{expectedAssignments:Object.fromEntries(Object.keys(edit.assignmentChanges).map(childId=>[childId,error.details.latest?.assignments?.[childId]||'']))}:{})}:edit);
       }else throw error;
       // Original candidate stays available, including after an explicit choice.
-      return execute(retry,verify);
+      const binding=requestBindings.get(request.id);
+      if(binding)requestBindings.set(retry.id,binding);
+      const result=await execute(retry,verify);
+      if(error.code==='clinical-row-conflict'){
+        // The confirmed retry checked the displayed latest row atomically, but
+        // its successful acknowledgement still belongs to the original editor.
+        const original=request.edits.find(edit=>edit.ref?.path===error.details.path);
+        const proof=committedDocuments.get(result)?.get(error.details.path);
+        if(original&&proof)proof.before=copyPlain(original.expected?.data);
+      }
+      return binding?bindSubmittedDocumentBases(result,binding.operations,retry,binding.owner):result;
     },
     pending(){return [...remembered.values()];},
     savedDrafts(){

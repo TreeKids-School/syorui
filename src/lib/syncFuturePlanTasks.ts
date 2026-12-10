@@ -24,21 +24,26 @@ export function syncFuturePlanTasks(scope:FuturePlanTaskScope):Promise<void>{
       const ids=[...new Set([...(scope.recordIds||[]),...Object.keys((previous as any)?.recordDates||{})])];
       const sourceRows=await Promise.all(ids.map(id=>tx.get(doc(db,'daily_reports',id))));
       const recordDates:Record<string,string>={};
+      const legacyFilledDates=new Set<string>();
       for(const row of sourceRows){const value=row.data();if(value?.officeId===scope.officeId&&value.childId===scope.childId&&value.planMonth===scope.month&&value.archived!==true&&typeof value.date==='string')recordDates[row.id]=value.date.slice(0,10);}
+      for(const row of sourceRows){const value=row.data();if(recordDates[row.id]&&typeof value?.content?.futurePlan==='string'&&value.content.futurePlan.trim())legacyFilledDates.add(recordDates[row.id]);}
       const child=await tx.get(doc(db,'children',scope.childId));
       const adoptedDates:string[]=[];
       for(const date of new Set(Object.values(recordDates))){
         let report=await tx.get(doc(db,'reports',scope.officeId+'_'+date));
         if(!report.exists())report=await tx.get(doc(db,'reports',date));
         const value=report.data(),entry=value?.children?.find((item:any)=>item.id===scope.childId),table=value?.dailyTable?.[scope.childId];
+        const savedFuture=value?.results?.[scope.childId]?.futurePlan??value?.results?.[scope.childId]?.future_plan;
+        if(typeof savedFuture==='string'&&savedFuture.trim())legacyFilledDates.add(date);
         if(child.data()?.archived!==true&&value&&(value.officeId===scope.officeId||report.id===scope.officeId+'_'+date)&&entry&&!entry.isAbsent&&!entry.isWaitlist&&!table?.isAbsent&&!table?.isWaitlist)adoptedDates.push(date);
       }
       const canonical=await Promise.all(adoptedDates.map(date=>tx.get(doc(db,'communicationRecords',scope.officeId+'~'+scope.childId+'~'+date))));
-      // Uninitialized is different from empty. Preserve an existing task until
-      // a user has confirmed the canonical text; never infer completion from a copy.
+      // A blank newly adopted day needs a task before its first canonical save.
+      // An existing legacy ◎ is not a new input request, but cannot silently
+      // complete an already pending task before the canonical source is chosen.
       const missingDates=adoptedDates.filter((date,index)=>{
         const value=canonical[index].data();
-        if(!value)return previous?.pendingDates?.includes(date)===true;
+        if(!value)return previous?.pendingDates?.includes(date)===true||!legacyFilledDates.has(date);
         if(value.scope?.officeId!==scope.officeId||value.scope?.childId!==scope.childId||value.scope?.date!==date)throw new Error('正本の対象が一致しません。');
         return typeof value.fields?.futurePlan!=='string'||!value.fields.futurePlan.trim();
       });

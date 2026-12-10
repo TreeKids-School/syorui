@@ -1,10 +1,8 @@
 {
   "owner": "日誌側",
   "source": "C:/Users/info/.gemini/antigravity/scratch/branch-repo/shared-records/clinicalRuntime.mjs",
-  "sha256": "d626492b6300ef05d5c53d05ed7c16bf07c74023f487d6eb6b46e45a126dc312",
+  "sha256": "0e1c1df350b6dbd843e29a957c8fdbc6d6bd97c1f95445982f735e1c1946c03a",
   "importedOn": "2026-12-10",
   "contract": "COMMON-SAVE-CONTRACT-2026-12-03.txt",
-  "policy": "Vendor snapshot. No direct changes or reverse copy.",
-  "packageDeclaredSha256": "745fe6468b86215152cef21c87a30d892b3141628732379d00c6dd5e6e73e9e2",
-  "package": "TreeKids-共通保存の修正-v2.zip"
+  "policy": "Vendor snapshot. No direct changes or reverse copy."
 }

@@ -12,7 +12,13 @@ export function staffTaskRole(data:Record<string,unknown>):'manager'|'staff'|'un
   return 'unknown';
 }
 export type TaskPlan={id:string;childId:string;officeId:string;startMonth:string;createdAt?:string;archived:boolean;isPrimary?:boolean;variantIndex?:number};
-export type AccountTask={id:string;childId:string;childName:string;book:'implementation'|'professional';label:string;dueDate:string;notifyDate:string;daysLeft:number;message:string;href:string};
+export type AccountTask={id:string;childId:string;childName:string;book:'implementation'|'professional';kind?:'completion'|'future-plan'|'renewal';label:string;dueDate:string;notifyDate:string;daysLeft:number;message:string;href:string};
+export function implementationDeadlineDay(value:unknown):number|'month-end'{return typeof value==='number'&&Number.isInteger(value)&&value>=1&&value<=31?value:'month-end';}
+export function implementationDueDate(month:string,value:unknown='month-end'){
+  if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))return '';
+  const [year,m]=month.split('-').map(Number),last=new Date(Date.UTC(year,m,0)).getUTCDate(),day=implementationDeadlineDay(value);
+  return month+'-'+String(day==='month-end'?last:Math.min(day,last)).padStart(2,'0');
+}
 const DAY=86400000;
 function dateValue(value:string){if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return NaN;const result=Date.parse(value+'T00:00:00Z');return Number.isFinite(result)&&new Date(result).toISOString().slice(0,10)===value?result:NaN;}
 export function shiftTaskMonths(value:string,months:number){
@@ -25,14 +31,14 @@ export function planTaskStart(plan:TaskPlan){
   if(Number.isFinite(dateValue(plan.createdAt||'')))return plan.createdAt!;
   const fallback=plan.startMonth+'-01';return Number.isFinite(dateValue(fallback))?fallback:'';
 }
-export function buildAccountTasks(input:{today:string;officeId:string;children:{id?:string;fullName:string;archived?:boolean}[];ownStaffId:string;assignments:Record<string,string>;completed:Set<string>;plans:TaskPlan[];role:'manager'|'staff'|'unknown';settings:NotificationSettings}):AccountTask[]{
+export function buildAccountTasks(input:{today:string;officeId:string;children:{id?:string;fullName:string;archived?:boolean}[];ownStaffId:string;assignments:Record<string,string>;completed:Set<string>;plans:TaskPlan[];role:'manager'|'staff'|'unknown';settings:NotificationSettings;implementationDeadlineDay?:unknown}):AccountTask[]{
   const {today,officeId,ownStaffId,assignments,completed,settings}=input,now=dateValue(today);if(!Number.isFinite(now))return [];
-  const [year,month]=today.split('-').map(Number),due=new Date(Date.UTC(year,month,0)).toISOString().slice(0,10),tasks:AccountTask[]=[];
+  const due=implementationDueDate(today.slice(0,7),input.implementationDeadlineDay),tasks:AccountTask[]=[];
   for(const child of input.children){
     if(!child.id||child.archived)continue;
     if(ownStaffId&&assignments[child.id]===ownStaffId&&!completed.has(child.id)){
       const daysLeft=Math.round((dateValue(due)-now)/DAY);
-      tasks.push({id:'implementation:'+child.id+':'+today.slice(0,7),childId:child.id,childName:child.fullName,book:'implementation',label:'専門的支援実施計画',dueDate:due,notifyDate:new Date(dateValue(due)-settings.implementationDays*DAY).toISOString().slice(0,10),daysLeft,message:child.fullName+'の専門的支援実施計画の期限が'+(daysLeft===7?'残り1週間です':daysLeft===0?'本日です':'残り'+daysLeft+'日です'),href:'/children/'+encodeURIComponent(child.id)+'/support-plan/'+today.slice(0,7)});
+      tasks.push({id:'implementation:'+child.id+':'+today.slice(0,7),childId:child.id,childName:child.fullName,book:'implementation',kind:'completion',label:'専門的支援実施計画',dueDate:due,notifyDate:new Date(dateValue(due)-settings.implementationDays*DAY).toISOString().slice(0,10),daysLeft,message:child.fullName+'の専門的支援実施計画の期限が'+(daysLeft<0?Math.abs(daysLeft)+'日過ぎています':daysLeft===7?'残り1週間です':daysLeft===0?'本日です':'残り'+daysLeft+'日です'),href:'/children/'+encodeURIComponent(child.id)+'/support-plan/'+today.slice(0,7)});
     }
     if(input.role!=='manager')continue;
     const plans=input.plans.filter(plan=>plan.childId===child.id&&plan.officeId===officeId&&!plan.archived&&planTaskStart(plan)).sort((a,b)=>planTaskStart(b).localeCompare(planTaskStart(a))||Number(b.isPrimary===true)-Number(a.isPrimary===true)||(a.variantIndex||0)-(b.variantIndex||0));
@@ -55,4 +61,16 @@ export function taskDisplaySettings(value:unknown):TaskDisplaySettings{
 export function visibleAccountTasks(tasks:AccountTask[],today:string,settings:TaskDisplaySettings){
   if(!Number.isFinite(dateValue(today)))return [];
   return tasks.filter(task=>{const window=settings[task.book],date=dateValue(task.dueDate);if(!Number.isFinite(date))return false;const start=window==='1m'?shiftTaskMonths(task.dueDate,-1):new Date(date-(window==='1w'?7:1)*DAY).toISOString().slice(0,10);return start<=today;});
+}
+
+/** 日別入力は書類の締切通知と分け、当日から表示する。本文はタスクへ含めない。 */
+export function dailyFuturePlanTasks(input:{today:string;officeId:string;staffId:string;children:{id?:string;fullName:string;archived?:boolean}[];records:Record<string,unknown>[]}):AccountTask[]{
+  const now=dateValue(input.today),children=new Map(input.children.filter(child=>child.id&&!child.archived).map(child=>[child.id!,child]));
+  if(!Number.isFinite(now)||!input.staffId)return [];
+  return input.records.flatMap(record=>{
+    const child=typeof record.childId==='string'?children.get(record.childId):undefined,date=typeof record.date==='string'?record.date:'';
+    if(!child||record.officeId!==input.officeId||record.staffId!==input.staffId||record.type!=='future_plan_required'||record.status!=='pending'||!Number.isFinite(dateValue(date))||date>input.today)return [];
+    const childId=record.childId as string;
+    return [{id:'daily-future:'+input.officeId+':'+childId+':'+date,childId,childName:child.fullName,book:'implementation' as const,kind:'future-plan' as const,label:'今後の予定を入力',dueDate:date,notifyDate:date,daysLeft:Math.round((dateValue(date)-now)/DAY),message:child.fullName+'の'+date.replaceAll('-','/')+'の今後の予定を入力してください',href:'/children/'+encodeURIComponent(childId)+'/support-plan/'+date.slice(0,7)+'?taskDate='+date}];
+  }).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.childName.localeCompare(b.childName,'ja'));
 }

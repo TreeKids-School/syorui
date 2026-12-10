@@ -1,0 +1,21 @@
+import fs from 'node:fs';import assert from 'node:assert/strict';import {createRequire} from 'node:module';
+import {createClinicalRuntime} from './shared-records/clinicalRuntime.mjs';import {clinicalFixture,scope,reportPath} from './shared-records/sharedSaveTestFixture.mjs';
+const require=createRequire(import.meta.url),ts=require('typescript');
+function load(file){const exports={};new Function('exports',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports);return exports;}
+const {prepareDocumentInitialRows}=load('src/lib/prepareDocumentInitialRows.ts'),{documentClinicalBatch}=load('src/lib/documentClinicalBatch.ts');
+const row={...scope,planMonth:'2026-12',archived:false,content:{externalInfo:'',futurePlan:'',resultInfo:''}};
+const f=clinicalFixture({[reportPath]:{officeId:'office',results:{child:{D:'途中の通信',futurePlan:'日誌の途中の予定'}}},'daily_reports/a':row,'daily_reports/other':{...row,childId:'other'}},{canonical:false});
+const runtime=createClinicalRuntime(f.sdk,{db:{},auth:f.auth,app:'documents',initialEvidenceScope:()=>false,onConflict:value=>f.conflicts.push(value)});
+const snapshot=await runtime.getDocs(f.sdk.query(f.sdk.collection({},'daily_reports')));
+assert.ok(f.reads.every(path=>!path.startsWith('reports/')),'a list must not launch detail reads');
+const prepared=await prepareDocumentInitialRows(runtime,snapshot,{officeId:'office',childId:'child',month:'2026-12'},()=>true);
+const first=prepared.docs.find(item=>item.id==='a');assert.equal(first.data().content.futurePlan,'日誌の途中の予定');
+assert.ok(!f.reads.some(path=>path.includes('children/other/')),'only the currently opened child is prepared');
+const bases=new Map([[first.ref.path,runtime.acceptCleanDocument(first,scope)]]),key=Object.values(scope).join('~');
+const batch=documentClinicalBatch(runtime,{track:value=>value,verify:async()=>{}},new Map([[key,0]]),bases,new Map([[key,{body:'途中の通信',futurePlan:'日誌の途中の予定'}]]));
+batch.set(first.ref,{content:{futurePlan:'日誌の途中の予定に追記'}},{merge:true});await batch.commit();assert.equal(f.conflicts.length,0);
+let active=true,lateReads=0;const stale={record:()=>null,prepareInitialScope:async()=>{active=false;},getDoc:async()=>{lateReads++;}};
+assert.equal(await prepareDocumentInitialRows(stale,snapshot,{officeId:'office',childId:'child',month:'2026-12'},()=>active),null);assert.equal(lateReads,0,'late preparation must not hydrate a changed document');
+const none={record:()=>({revision:1}),prepareInitialScope:()=>{throw Error('should not load old copies');}};
+await prepareDocumentInitialRows(none,snapshot,{officeId:'office',childId:'child',month:'2026-12'},()=>true);
+console.log('PASS: list detail reads disabled, only opened rows prepared before editing, readable baseline survives first save, stale scopes discarded and canonical rows skip legacy reads');

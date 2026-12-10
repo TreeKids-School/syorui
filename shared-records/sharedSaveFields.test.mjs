@@ -59,13 +59,10 @@ for(const [app,patch,expected] of [
     assert.equal((await reader.getDoc(f.ref(rowPath))).data().content.futurePlan,expected.futurePlan);
 });
 
-test('legacy change during comparison reopens and keeps the draft and new source value',async()=>{
+test('another unedited legacy field may change during comparison without blocking its latest value',async()=>{
     const f=clinicalFixture(legacySeed(),{canonical:false});
     await assert.rejects(f.runtime.saveShared(scope,{body:'本文A2'},0),{code:'clinical-initial-choice'});
     f.data.set(rowPath,{...f.data.get(rowPath),content:{futurePlan:'予定B2'}});
-    await assert.rejects(f.runtime.resolve(latestConflict(f).id,'draft',0),{code:'clinical-initial-choice'});
-    assert.equal(fields(f),undefined);
-    assert.equal(latestConflict(f).details.draft.body,'本文A2');
     await f.runtime.resolve(latestConflict(f).id,'draft',0);
     assert.deepEqual(fields(f),{body:'本文A2',futurePlan:'予定B2'});
 });
@@ -74,6 +71,7 @@ test('an unedited field with competing legacy values uses its own explicit choic
     const seed=legacySeed();
     seed[reportPath].results.child.futurePlan='予定A';
     const f=clinicalFixture(seed,{canonical:false});
+    await f.runtime.getDoc(f.ref(reportPath));
     await assert.rejects(f.runtime.saveShared(scope,{body:'本文A2'},0),{code:'clinical-initial-choice'});
     assert.equal(latestConflict(f).details.field,'futurePlan');
     const {id,details}=latestConflict(f);
@@ -121,11 +119,12 @@ test('a conflict retained after a newer legacy value still preserves the origina
     const f=clinicalFixture(legacySeed(),{canonical:false});
     await assert.rejects(f.runtime.saveShared(scope,{body:'本文A2'},0),{code:'clinical-initial-choice'});
     const first=latestConflict(f);
-    f.data.set(rowPath,{...f.data.get(rowPath),content:{futurePlan:'方針を再変更'}});
+    f.data.set(reportPath,{...f.data.get(reportPath),results:{child:{D:'先に変更された本文'}}});
     await assert.rejects(f.runtime.resolve(first.id,'draft',0),{code:'clinical-initial-choice'});
     assert.ok(f.runtime.savedDrafts().some(request=>request.edits[0].patch.body==='本文A2'));
     await f.runtime.resolve(latestConflict(f).id,'draft',0);
-    assert.equal(fields(f).futurePlan,'方針を再変更');
+    assert.equal(fields(f).body,'本文A2');
+    assert.equal(fields(f).futurePlan,'予定B');
 });
 
 for (const app of ['diary','documents']) for (const fault of ['none','precommit','lost-response']) test('retry draft: '+app+' / '+fault,async()=>{

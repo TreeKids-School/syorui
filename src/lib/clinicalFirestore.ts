@@ -8,6 +8,7 @@ import {documentLeasePath} from './documentLeaseModel';
 
 const event=(name,detail)=>window.dispatchEvent(new CustomEvent(name,{detail}));
 export const clinicalRuntime=createClinicalRuntime(sdk,{db,auth,app:'documents',
+  initialEvidenceScope:()=>false,
   verifyDocument:(tx,scope)=>verifySharedDocumentSave(tx,scope,(officeId,childId)=>sdk.doc(db,...documentLeasePath(officeId,childId,'implementation'))),
   storage:typeof localStorage==='undefined'?undefined:localStorage,
   onConflict:value=>event('clinical-conflict',value),onSaved:value=>event('clinical-saved',value)});

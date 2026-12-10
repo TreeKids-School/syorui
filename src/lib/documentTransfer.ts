@@ -84,7 +84,9 @@ export async function previewTransfer(input:TransferRecord[],scope:TransferScope
     result.push(...await Promise.all(records.slice(start,start+30).map(async record=>{
       let error=transferScopeError(record,scope),exists=false;const key=record.kind+'/'+record.id;
       if(seen.has(key))error='同じ書類IDがファイル内で重複しています';seen.add(key);
-      if(!error){const snapshot=await getDoc(doc(db,record.kind,record.id));exists=snapshot.exists();
+      if(!error){
+        if(record.kind==='daily_reports')await clinicalRuntime?.prepareInitialScope?.({officeId:record.officeId,childId:record.childId,date:record.data.date.slice(0,10)});
+        const snapshot=await getDoc(doc(db,record.kind,record.id));exists=snapshot.exists();
         const shared=record.kind==='daily_reports'?clinicalRuntime?.record?.({officeId:record.officeId,childId:record.childId,date:record.data.date.slice(0,10)}):null;
         const sharedBefore=shared?{body:shared.fields.body||'',futurePlan:shared.fields.futurePlan||''}:undefined;
         const content=record.data.content;

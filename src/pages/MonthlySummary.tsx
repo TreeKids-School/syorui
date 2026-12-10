@@ -1,3 +1,4 @@
+import {ImplementationDeadlineSettings} from '../components/ImplementationDeadlineSettings';
 import {FuturePlanConflictNotice} from '../components/FuturePlanConflictNotice';
 import {clinicalRuntime} from '../lib/clinicalFirestore';
 import {clinicalRefreshMatches} from '../lib/clinicalRefreshScope';
@@ -2388,6 +2389,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                 <SettingsGroup title="事業所を選択">
                   <div className="px-4 py-3"><DropdownSelect label={officeName} value={selectedOfficeId} options={offices.map(office=>({value:office.id,label:office.name}))} onChange={id=>{if(id!==selectedOfficeId){setIsSettingsOpen(false);onOfficeChange(id);}}}/></div>
                 </SettingsGroup>
+              <div className="mt-6"><ImplementationDeadlineSettings officeId={selectedOfficeId}/></div>
               </div>
               <div role="tabpanel" id="summary-settings-panel-implementation" aria-labelledby="summary-settings-tab-implementation" hidden={settingsTab !== 'implementation'}>
                 <div className="mx-auto w-full max-w-3xl space-y-6">

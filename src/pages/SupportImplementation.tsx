@@ -1,6 +1,7 @@
 import {supportMonthlyWorkflowStatus} from '../lib/supportMonthlyWorkflowStatus';
 import {clinicalRuntime,watchSharedClinicalMonth} from '../lib/clinicalFirestore';
 import {documentClinicalBatch} from '../lib/documentClinicalBatch';
+import {prepareDocumentInitialRows} from '../lib/prepareDocumentInitialRows';
 import {clinicalRefreshMatches} from '../lib/clinicalRefreshScope';
 import {useFuturePlanTaskSharing} from '../hooks/useFuturePlanTaskSharing';
 import {futurePlanTaskScope} from '../lib/sharedFuturePlanTasks';
@@ -47,7 +48,7 @@ import {collectOfficeFuturePlans, resolveSupportFuturePlan} from '../lib/support
 import {getMonthlyTreeCommunications,invalidateMonthlyTreeCommunications} from '../lib/monthlyTreeCommunications';
 import {describeReadError} from '../lib/readError';
 import React, { useState, useEffect, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Plus, Archive, RefreshCw,
   Target,
@@ -93,6 +94,9 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
   const officeName = currentOffice ? currentOffice.name : 'Search';
   const { childId, month: urlMonth } = useParams<{ childId: string; month?: string }>();
   const navigate = useNavigate();
+  const [taskSearch]=useSearchParams();
+  const taskDate=taskSearch.get('taskDate')||'';
+  const visitedTask=React.useRef('');
   const refreshClinical=React.useRef<()=>void>(()=>{});
 
   const documentAccess=useDocumentAccess();
@@ -322,7 +326,8 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       
       const metaSnap = results[0] as any;
       const profDocs = results[1] as any;
-      const dailySnap = results[2] as any;
+      const dailySnap = await prepareDocumentInitialRows(clinicalRuntime,results[2],{officeId:selectedOfficeId,childId:childId!,month:currentMonth},isCurrent);
+      if(!dailySnap||!isCurrent())return;
       const settingsSnap = results[3] as any;
       const reportSnap1 = results[4] as any;
       const reportSnap2 = officeId ? results[5] as any : null;
@@ -1303,6 +1308,12 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
     ...(selectedChild.archived?{adoptedDates:[]}:{}),
   })]:[],!isLoading&&!rawError&&saveStatus!=='saving'&&saveStatus!=='error'&&loadedScope.current===activeScope.current&&lastSavedDraft.current===activeScope.current+':'+supportDraftSignature(planMeta,rows));
 
+  useEffect(()=>{
+    const key=supportDateKey(taskDate,currentMonth),identity=selectedOfficeId+':'+childId+':'+taskDate;
+    if(!key||isLoading||rawError||loadedScope.current!==activeScope.current||visitedTask.current===identity)return;
+    if(scrollSupportField(workflowTable.current,'futurePlan',key)){visitedTask.current=identity;setWorkflowNavigationError('');}
+    else setWorkflowNavigationError('タスクの対象日が採用されているか確認してください。');
+  },[taskDate,currentMonth,selectedOfficeId,childId,isLoading,rawError,rows]);
   const legacySources=(sources:Record<string,string>)=>legacySourcePlans(sources,currentMonth,date=>!!childId&&!!clinicalRuntime.record({officeId:selectedOfficeId,childId,date}));
 
   if (isLoading || (!rawError && loadedScope.current !== activeScope.current) || (childrenData.length === 0 && !selectedChild)) {
