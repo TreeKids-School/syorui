@@ -37,8 +37,8 @@ const buttons=[];function visit(node){if(!node||typeof node!=='object')return;if
 visit(AccountTaskList({notificationsOnly:true,close:()=>closed++}));buttons[0].props.onClick();assert.equal(settingsOpened,1);buttons[1].props.onClick();assert.equal(navigated,tasks[0].href);assert.equal(closed,2);
 console.log('PASS: notification settings first and task button closes dropdown then navigates to guarded route');
 const {visibleAccountTasks,taskDisplaySettings}=model;
-assert.deepEqual(taskDisplaySettings(null),{implementation:'1w',professional:'1m'});
-assert.deepEqual(taskDisplaySettings({implementation:'invalid',professional:'1d'}),{implementation:'1w',professional:'1d'});
+assert.deepEqual(taskDisplaySettings(null),{implementation:'1w',professional:'1m',excludeIndividualDays:true});
+assert.deepEqual(taskDisplaySettings({implementation:'invalid',professional:'1d'}),{implementation:'1w',professional:'1d',excludeIndividualDays:true});
 const monthTask=buildAccountTasks(base)[0];
 assert.equal(visibleAccountTasks([monthTask],'2026-11-28',{implementation:'1d',professional:'1m'}).length,0);
 assert.equal(visibleAccountTasks([monthTask],'2026-11-29',{implementation:'1d',professional:'1m'}).length,1);

@@ -49,6 +49,20 @@ const arrivingTasks = tasks.filter(task => todayAttendingChildIds.has(task.child
 複数日に未入力がある場合は児童IDでまとめ、`date`の昇順で一覧にできる。
 他アプリはタスクを読み取り、書類の本文やこのアプリ由来のタスク状態を直接書き換えない。
 
+### 個別療育の日の表示設定
+
+過去月の仕上げタスクは、この日別タスクの表示設定では除外しない。
+
+### 過去月の仕上げタスク
+
+過去月も、その月の `offices/{officeId}/monthly_staff_assignments/{YYYY-MM}` と `monthly_implementation_completion/{YYYY-MM}` から担当・完了状態を判定する。未登録を含む未完了の計画は、その月の担当者のタスクに残す。現在月の担当者で割り当て直さず、未来月・担当未設定・アーカイブ児童は対象外。対象年月を表示し、その月の書類へ移動する。
+
+他アプリ向けも既存の `staff/{staffId}/tasks/document_implementation_completion_{officeId}_{childId}_{YYYY-MM}` に保存する（`type: implementation_completion_required`、`planMonth` が対象月）。完了・担当変更時は既存のトランザクションで状態を更新する。本文や過去月の日報は取得しない。担当・完了の小さな月別文書だけを同期し、同じ状態の月は追加のタスク同期を省略する。
+
+書類アプリのアカウントメニュー「タスク設定」には、個別療育の日をタスク・通知から除く設定がある（初期値オン）。`staff/{authUid}/app_preferences/document_management` の `taskSettings.excludeIndividualDays` が明示的に `false` の場合だけ除外を解除する。`authUid` と担当文書IDの `staffId` は同じとは限らない。
+
+対象の曜日は `officeSummarySettings/{officeId}.individualDaysOfWeek`（日曜0〜土曜6）。同じ表示に揃える他アプリも、日付の曜日とこの設定で日別タスクを絞る。未入力という共通タスクの保存状態は変更せず、完了扱い・削除にしないため、設定をオフにすると再び表示できる。月の仕上げタスクは除外しない。
+
 ## 更新のタイミングと判定
 
 正本は `communicationRecords/{officeId}~{childId}~{YYYY-MM-DD}` の `fields.futurePlan`。日誌・書類の保存成功と同じトランザクションで完了へ変更します。失敗・競合・入力中では完了にしません。

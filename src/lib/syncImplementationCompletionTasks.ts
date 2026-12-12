@@ -7,7 +7,7 @@ type Child={id?:string;fullName:string;archived?:boolean};
 type Entry={staffId:string;childName:string;dueDate:string;status:'pending'|'completed'|'cancelled'};
 const sameEntry=(a:Entry|undefined,b:Entry)=>!!a&&a.staffId===b.staffId&&a.childName===b.childName&&a.dueDate===b.dueDate&&a.status===b.status;
 /** 月の仕上げタスク。日別のfuture_plan_requiredとは別ID・別種別。本文は読み書きしない。 */
-export async function syncImplementationCompletionTasks(officeId:string,month:string,children:Child[]){
+export async function syncImplementationCompletionTasks(officeId:string,month:string,children:Child[],targetStaffId?:string){
   const uid=auth.currentUser?.uid;
   if(!uid||!officeId||!implementationDueDate(month))throw new Error('タスクの事業所・対象月を確認してください。');
   return runTransaction(db,async tx=>{
@@ -19,6 +19,7 @@ export async function syncImplementationCompletionTasks(officeId:string,month:st
     const byId=new Map(children.filter(child=>child.id).map(child=>[child.id!,child]));
     for(const childId of new Set([...Object.keys(previous),...Object.keys(assignments)])){
       const old=previous[childId],child=byId.get(childId),staffId=typeof assignments[childId]==='string'?assignments[childId]:'';
+      if(targetStaffId&&staffId!==targetStaffId&&old?.staffId!==targetStaffId)continue;
       // A temporarily incomplete child list must not cancel another child's work.
       if(!child&&staffId){if(old)next[childId]=old;continue;}
       const childName=child?.fullName||old?.childName||'',status=child?.archived||!staffId?'cancelled':completed.has(childId)?'completed':'pending';
@@ -35,6 +36,7 @@ export async function syncImplementationCompletionTasks(officeId:string,month:st
     if(auth.currentUser?.uid!==uid)throw new Error('ログインが切り替わりました。');
     const changedEntries=Object.fromEntries(Object.entries(next).filter(([id,entry])=>!sameEntry(previous[id],entry)));
     if(Object.keys(changedEntries).length)tx.set(indexRef,{entries:changedEntries},{merge:true});
-    return {assignments,completed,deadlineDay};
+    const individualDaysOfWeek=Array.isArray(settings.data()?.individualDaysOfWeek)?settings.data()!.individualDaysOfWeek.filter((day:unknown)=>typeof day==='number'&&Number.isInteger(day)&&day>=0&&day<=6) as number[]:[];
+    return {assignments,completed,deadlineDay,individualDaysOfWeek};
   });
 }

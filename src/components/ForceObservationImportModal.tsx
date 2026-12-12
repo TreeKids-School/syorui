@@ -1,0 +1,28 @@
+import {useMemo,useState} from 'react';
+import {Clipboard,Check,ExternalLink,X} from 'lucide-react';
+import {ViewportModal} from './ViewportModal';
+import {buildObservationCopy,observationSources,observationTargets,parseObservationOutput} from '../lib/forceObservationImport';
+import type {ForceSheetRow} from '../types/forceSheet';
+export function ForceObservationImportModal({date,rows,onClose,onApply}:{date:string;rows:ForceSheetRow[];onClose:()=>void;onApply:(sources:ReturnType<typeof observationSources>,results:{slot:string;text:string}[])=>void}){
+  const [sources]=useState(()=>observationTargets(rows));
+  const [input,setInput]=useState(''),[copied,setCopied]=useState(false),[error,setError]=useState(''),[choices,setChoices]=useState<Record<string,boolean>>({}),[notice,setNotice]=useState(false);
+  const parsed=useMemo(()=>{if(!input.trim())return {items:[],error:''};try{return {items:parseObservationOutput(input,date,sources),error:''};}catch(error){return {items:[],error:(error as Error).message};}},[input,date,sources]);
+  const copySources=sources.filter(item=>item.row.observation.trim());
+  const isSelected=(slot:string)=>choices[slot]??!sources.find(item=>item.slot===slot)?.row.observation.trim();
+  const selected=parsed.items.filter(item=>isSelected(item.slot));
+  const button='inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50';
+  return <ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/60 p-4 print:hidden"><section role="dialog" aria-modal="true" aria-labelledby="force-observation-title" className="flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+    <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-6 py-4"><h2 id="force-observation-title" className="text-lg font-bold">様子を作成・一括反映（{date}）</h2><button type="button" aria-label="閉じる" className={button} onClick={onClose}><X size={18}/></button></header>
+    <div className="space-y-4 overflow-y-auto p-6">
+      <div className="flex justify-end"><button type="button" className="text-xs text-slate-500" aria-expanded={notice} onClick={()=>setNotice(!notice)}>注意事項</button></div>
+      {notice&&<p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">外部AIに送る文章に、児童の個人名などが含まれていないか確認してください。</p>}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-3"><h3 className="text-sm font-semibold">1. 様子をコピー</h3><div className="flex flex-wrap gap-2"><button type="button" className={button} disabled={!copySources.length} onClick={async()=>{try{await navigator.clipboard.writeText(buildObservationCopy(date,copySources));setCopied(true);setError('');}catch{setError('コピーできませんでした。もう一度お試しください。');}}}>{copied?<Check size={17}/>:<Clipboard size={17}/>}様子をコピー</button><a className={button} href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer"><ExternalLink size={17}/>Geminiを開く</a></div></div>
+      {!copySources.length&&<p className="text-sm text-amber-700">様子が入力されているマスがありません。</p>}
+      {copied&&<p role="status" className="text-xs text-primary">指示文と、マスごとに分けた様子をコピーしました。</p>}
+      <div className="grid gap-6 lg:grid-cols-2"><label className="space-y-2 text-sm font-semibold">2. AIの出力結果を貼り付け<textarea aria-label="AIの出力結果を貼り付け" value={input} onChange={event=>{setInput(event.target.value);setChoices({});setError('');}} className="min-h-72 w-full rounded-xl border border-slate-200 p-3 text-sm font-normal"/></label>
+        <div className="space-y-2"><h3 className="text-sm font-semibold">解析プレビュー（{selected.length}件反映）</h3><div className="min-h-72 space-y-3 rounded-xl border border-slate-200 p-3">{parsed.items.map(item=>{const source=sources.find(source=>source.slot===item.slot)!;return <label key={item.slot} className="block space-y-2 rounded-xl bg-slate-50 p-3 text-sm"><span className="flex items-center gap-2"><input type="checkbox" aria-label={'マス'+item.slot+(source.row.observation.trim()?'を上書きする':'に反映する')} checked={isSelected(item.slot)} onChange={event=>setChoices(previous=>({...previous,[item.slot]:event.target.checked}))}/>マス{item.slot} {source.row.time} {source.row.activity}</span>{source.row.observation.trim()&&<><span className="block text-xs font-semibold text-slate-500">現在の文章</span><span className="block whitespace-pre-wrap text-slate-500">{source.row.observation}</span></>}<span className="block text-xs font-semibold text-slate-600">{source.row.observation.trim()?'上書きする文章（チェックで選択）':'反映する文章'}</span><span className="block whitespace-pre-wrap">{item.text}</span><span className={'block text-xs '+(Array.from(item.text).length>90?'text-amber-700':'text-slate-500')}>{Array.from(item.text).length}字{Array.from(item.text).length>90?'（80字前後の目安より長めです）':''}</span></label>;})}</div></div></div>
+      {(parsed.error||error)&&<p role="alert" className="text-sm text-rose-700">{error||parsed.error}</p>}
+    </div>
+    <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4"><p className="mr-auto text-xs text-slate-500">反映後は、書類の「保存する」で保存してください。</p><button type="button" className={button} onClick={onClose}>キャンセル</button><button type="button" disabled={!selected.length||!!parsed.error} onClick={()=>{try{onApply(sources,selected);}catch(error){setError((error as Error).message);}}} className="min-h-10 rounded-xl bg-primary px-4 text-sm font-semibold text-white disabled:opacity-50">{selected.length}件を様子に反映</button></footer>
+  </section></ViewportModal>;
+}

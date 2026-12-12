@@ -22,6 +22,7 @@ import {loadCopySupportGoals} from '../lib/loadCopySupportGoals';
 import {childGoalTreeSource} from '../lib/treeCommunicationCopy';
 import {adoptedTreeCommunications} from '../lib/adoptedTreeCommunications';
 import {implementationCompletionPath,completedImplementationChildren} from '../lib/implementationCompletion';
+import {registeredImplementationChildren} from '../lib/registeredImplementationPlans';
 import {OfficeNavigationContext} from '../components/OfficeNavigationContext';
 import {useIsMobile} from '../hooks/useIsMobile';
 import {effectiveSummaryStaffFilter,filterSummaryStaff,resolveOwnStaffId} from '../lib/summaryStaffFilter';
@@ -246,6 +247,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
   // 各児童の選択された日（day: 1〜31 の Set）
   const [completedChildren,setCompletedChildren]=useState<{scope:string;ids:Set<string>}>({scope:'',ids:new Set()});
+  const [registeredChildren,setRegisteredChildren]=useState<{scope:string;ids:Set<string>}>({scope:'',ids:new Set()});
   const [selectedDaysMap, setSelectedDaysMap] = useState<Record<string, Set<number>>>({});
   const [savedSelectedDaysMap, setSavedSelectedDaysMap] = useState<Record<string, Set<number>>>({});
   const [isSavingAdoptions, setIsSavingAdoptions] = useState(false);
@@ -637,8 +639,13 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
         where('planMonth', '==', currentMonth),
         where('officeId', '==', selectedOfficeId)
       );
-      const [dailySnap,completionSnap]=await Promise.all([measureRead('実施状況・当月の日報',readDocs('daily_reports',dailyQuery)),measureRead('実施状況・当月の完了状態',readDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth))))]);
+      const [dailySnap,completionSnap,planSnap]=await Promise.all([
+        measureRead('実施状況・当月の日報',readDocs('daily_reports',dailyQuery)),
+        measureRead('実施状況・当月の完了状態',readDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth)))),
+        readMeter.measure('支援実施計画の登録状態',getSynchronizedDocs(readScope+':supportPlans',query(collection(db,'supportPlans'),where('month','==',currentMonth)))),
+      ]);
       if(adoptionScope.current===readScope)setCompletedChildren({scope:readScope,ids:completedImplementationChildren(completionSnap.exists()?completionSnap.data():null)});
+      if(adoptionScope.current===readScope)setRegisteredChildren({scope:readScope,ids:registeredImplementationChildren(planSnap.docs.map(record=>({id:record.id,data:record.data()})),childrenData,selectedOfficeId,currentMonth)});
       
       const reportsGrouped: Record<string, Record<string, any>> = {};
       const dailyRecords=dailySnap.docs.map(record=>({id:record.id,data:record.data()}));
@@ -1482,6 +1489,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       auditDocumentWrite(batch,{officeId:selectedOfficeId,book:'implementation',childId:'',month:currentMonth,label:'事業所共通の作成者・作成日',operation:'設定変更'},inheritedMonthlySettings,implementationDraft);
       await batch.commit();
       setSummarySettings({ ...tempSettings });
+      notifyAccountTasksChanged(selectedOfficeId);
       setIsSettingsOpen(false);
     } catch (err) {
       console.error("Error saving summary settings:", err);
@@ -1727,7 +1735,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                         onMouseEnter={() => isFocusHighlightEnabled && setHoveredColChildId(child.id || null)}
                         onMouseLeave={() => isFocusHighlightEnabled && setHoveredColChildId(null)}
                       >
-                        {completedChildren.scope===selectedOfficeId+'_'+currentMonth&&completedChildren.ids.has(child.id!)&&<span role="img" aria-label="今月の専門的支援実施計画は完了" title="今月の専門的支援実施計画は完了" data-print-exclude className="mx-auto mb-1 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white print:hidden"><Check size={14} strokeWidth={3}/></span>}
+                        {!isLoading&&registeredChildren.scope===selectedOfficeId+'_'+currentMonth&&!registeredChildren.ids.has(child.id!)?<span role="img" aria-label={`${year}年${month}月の専門的支援実施計画は未登録`} title={`${year}年${month}月の専門的支援実施計画が未登録です`} data-print-exclude className="mx-auto mb-1 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-sm font-bold leading-none text-white print:hidden">!</span>:completedChildren.scope===selectedOfficeId+'_'+currentMonth&&completedChildren.ids.has(child.id!)&&<span role="img" aria-label={`${year}年${month}月の専門的支援実施計画は完了`} title={`${year}年${month}月の専門的支援実施計画は完了`} data-print-exclude className="mx-auto mb-1 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white print:hidden"><Check size={14} strokeWidth={3}/></span>}
                         <div 
                           className={`inline-block text-xs font-bold leading-none transition-colors duration-150 ${
                             isColHovered ? 'text-blue-950 font-black scale-105' : 'text-slate-700'
@@ -2402,8 +2410,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                 {isImplementationSettingsLoading ? <p className="text-sm text-slate-500">設定を読み込み中...</p> : <>
                   <SettingsGroup title="作成日・作成者"><div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-3">
                     <label className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-slate-700"><span>令和（年）</span><input type="number" min="1" step="1" aria-label="作成日の令和年" value={implementationDraft.implementationYear} onChange={e => setImplementationDraft(prev => ({ ...prev, implementationYear: e.target.value }))} className="min-h-10 w-16 rounded-lg bg-slate-50 px-3 py-2 text-right outline-emerald-600" /></label>
-                    <label className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-slate-700"><span>月</span><input type="number" min="1" max="12" step="1" aria-label="作成日の月" value={implementationDraft.implementationMonth} onChange={e => setImplementationDraft(prev => ({ ...prev, implementationMonth: e.target.value }))} className="min-h-10 w-16 rounded-lg bg-slate-50 px-3 py-2 text-right outline-emerald-600" /></label>
-                    <label className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-slate-700"><span>日</span><input type="number" min="1" max="31" step="1" aria-label="作成日の日" value={implementationDraft.implementationDay} onChange={e => setImplementationDraft(prev => ({ ...prev, implementationDay: e.target.value }))} className="min-h-10 w-16 rounded-lg bg-slate-50 px-3 py-2 text-right outline-emerald-600" /></label>
+                    <label className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-slate-700"><input type="number" min="1" max="12" step="1" aria-label="作成日の月" value={implementationDraft.implementationMonth} onChange={e => setImplementationDraft(prev => ({ ...prev, implementationMonth: e.target.value }))} className="min-h-10 w-16 rounded-lg bg-slate-50 px-3 py-2 text-right outline-emerald-600" /><span>月</span></label>
+                    <label className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-slate-700"><input type="number" min="1" max="31" step="1" aria-label="作成日の日" value={implementationDraft.implementationDay} onChange={e => setImplementationDraft(prev => ({ ...prev, implementationDay: e.target.value }))} className="min-h-10 w-16 rounded-lg bg-slate-50 px-3 py-2 text-right outline-emerald-600" /><span>日</span></label>
                     <label className="flex min-w-0 flex-1 items-center gap-2 text-sm text-slate-700"><span className="shrink-0">作成者</span><input type="text" aria-label="専門的支援実施計画の作成者" value={implementationDraft.implementationCreator} onChange={e => setImplementationDraft(prev => ({ ...prev, implementationCreator: e.target.value }))} className="min-h-10 min-w-0 flex-1 w-32 rounded-lg bg-slate-50 px-3 py-2 text-right outline-emerald-600" placeholder="未設定" /></label>
                   </div>
                   </SettingsGroup>

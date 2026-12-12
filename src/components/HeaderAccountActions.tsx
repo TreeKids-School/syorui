@@ -1,6 +1,8 @@
 import {useContext,useState} from 'react';
 import {AccountTasksContext} from './AccountTasksProvider';
 import {AccountTaskList} from './AccountTaskList';
+import {UpdateAnnouncementList} from './UpdateAnnouncementList';
+import {unreadAnnouncements} from '../lib/updateAnnouncements';
 import {DropdownPanel} from './ui/DropdownPanel';
 import {menuActionClass} from './ui/menuStyles';
 import {Bell,LogOut,Loader2,Settings} from 'lucide-react';
@@ -11,11 +13,12 @@ import {StaffAccountBadge} from './StaffAccountBadge';
 export function HeaderAccountActions({mobile=false}:{mobile?:boolean}) {
   const tasks=useContext(AccountTasksContext);
   const notificationCount=tasks.notifications.length+tasks.futureConflicts.length;
+  const announcementCount=tasks.announcementsReady?unreadAnnouncements(tasks.announcementReadIds).length:0;
   const [signingOut,setSigningOut]=useState(false);
   const [error,setError]=useState('');
   return <div className={(mobile?'flex md:hidden':'hidden md:flex')+' shrink-0 items-center gap-3 border-l border-slate-200 pl-3 print:hidden'}>
-    <DropdownPanel label="通知" onOpen={tasks.refresh} preferredHeight={520} icon={<span className="relative"><Bell size={20}/>{notificationCount>0&&<span className="absolute -right-2 -top-2 flex min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white" aria-label={notificationCount+'件の通知'}>{notificationCount}</span>}</span>}>
-      {close=><AccountTaskList notificationsOnly close={close}/>}
+    <DropdownPanel label="お知らせ・通知" onOpen={tasks.refresh} preferredHeight={600} icon={<span className="relative"><Bell size={20}/><span className="absolute -right-3 -top-2 flex gap-0.5">{announcementCount>0&&<span className="flex min-w-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-bold text-white" aria-label={announcementCount+'件の未読のお知らせ'}>{announcementCount}</span>}{notificationCount>0&&<span className="flex min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white" aria-label={notificationCount+'件の通知'}>{notificationCount}</span>}</span></span>}>
+      {close=><><UpdateAnnouncementList/><h4 className="px-3 pt-3 text-xs font-semibold text-rose-700">通知</h4><AccountTaskList notificationsOnly close={close}/></>}
     </DropdownPanel>
     <DropdownPanel label="アカウント" onOpen={tasks.refresh} preferredHeight={520} variant="content" triggerContent={<span className={mobile?'[&>span>span:last-child]:hidden':''}><StaffAccountBadge/></span>}>
       {close=><>

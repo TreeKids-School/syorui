@@ -31,16 +31,17 @@ export function planTaskStart(plan:TaskPlan){
   if(Number.isFinite(dateValue(plan.createdAt||'')))return plan.createdAt!;
   const fallback=plan.startMonth+'-01';return Number.isFinite(dateValue(fallback))?fallback:'';
 }
-export function buildAccountTasks(input:{today:string;officeId:string;children:{id?:string;fullName:string;archived?:boolean}[];ownStaffId:string;assignments:Record<string,string>;completed:Set<string>;plans:TaskPlan[];role:'manager'|'staff'|'unknown';settings:NotificationSettings;implementationDeadlineDay?:unknown}):AccountTask[]{
+export function buildAccountTasks(input:{today:string;officeId:string;children:{id?:string;fullName:string;archived?:boolean}[];ownStaffId:string;assignments:Record<string,string>;completed:Set<string>;plans:TaskPlan[];role:'manager'|'staff'|'unknown';settings:NotificationSettings;implementationDeadlineDay?:unknown;implementationMonth?:string;implementationOnly?:boolean}):AccountTask[]{
   const {today,officeId,ownStaffId,assignments,completed,settings}=input,now=dateValue(today);if(!Number.isFinite(now))return [];
-  const due=implementationDueDate(today.slice(0,7),input.implementationDeadlineDay),tasks:AccountTask[]=[];
+  const taskMonth=input.implementationMonth||today.slice(0,7),due=implementationDueDate(taskMonth,input.implementationDeadlineDay),tasks:AccountTask[]=[];
   for(const child of input.children){
     if(!child.id||child.archived)continue;
-    if(ownStaffId&&assignments[child.id]===ownStaffId&&!completed.has(child.id)){
+    if(due&&taskMonth<=today.slice(0,7)&&ownStaffId&&assignments[child.id]===ownStaffId&&!completed.has(child.id)){
       const daysLeft=Math.round((dateValue(due)-now)/DAY);
-      tasks.push({id:'implementation:'+child.id+':'+today.slice(0,7),childId:child.id,childName:child.fullName,book:'implementation',kind:'completion',label:'専門的支援実施計画',dueDate:due,notifyDate:new Date(dateValue(due)-settings.implementationDays*DAY).toISOString().slice(0,10),daysLeft,message:child.fullName+'の専門的支援実施計画の期限が'+(daysLeft<0?Math.abs(daysLeft)+'日過ぎています':daysLeft===7?'残り1週間です':daysLeft===0?'本日です':'残り'+daysLeft+'日です'),href:'/children/'+encodeURIComponent(child.id)+'/support-plan/'+today.slice(0,7)});
+      const label='専門的支援実施計画'+(taskMonth!==today.slice(0,7)?'（'+taskMonth.slice(0,4)+'年'+Number(taskMonth.slice(5))+'月分）':'');
+      tasks.push({id:'implementation:'+child.id+':'+taskMonth,childId:child.id,childName:child.fullName,book:'implementation',kind:'completion',label,dueDate:due,notifyDate:new Date(dateValue(due)-settings.implementationDays*DAY).toISOString().slice(0,10),daysLeft,message:child.fullName+'の'+label+'の期限が'+(daysLeft<0?Math.abs(daysLeft)+'日過ぎています':daysLeft===7?'残り1週間です':daysLeft===0?'本日です':'残り'+daysLeft+'日です'),href:'/children/'+encodeURIComponent(child.id)+'/support-plan/'+taskMonth});
     }
-    if(input.role!=='manager')continue;
+    if(input.implementationOnly||input.role!=='manager')continue;
     const plans=input.plans.filter(plan=>plan.childId===child.id&&plan.officeId===officeId&&!plan.archived&&planTaskStart(plan)).sort((a,b)=>planTaskStart(b).localeCompare(planTaskStart(a))||Number(b.isPrimary===true)-Number(a.isPrimary===true)||(a.variantIndex||0)-(b.variantIndex||0));
     const plan=plans[0];if(!plan)continue;
     const start=planTaskStart(plan),deadline=shiftTaskMonths(start,6),daysLeft=Math.round((dateValue(deadline)-now)/DAY);
@@ -50,12 +51,12 @@ export function buildAccountTasks(input:{today:string;officeId:string;children:{
 }
 
 export type TaskDisplayWindow='1d'|'1w'|'1m';
-export type TaskDisplaySettings={implementation:TaskDisplayWindow;professional:TaskDisplayWindow};
-export const DEFAULT_TASK_DISPLAY_SETTINGS:TaskDisplaySettings={implementation:'1w',professional:'1m'};
+export type TaskDisplaySettings={implementation:TaskDisplayWindow;professional:TaskDisplayWindow;excludeIndividualDays:boolean};
+export const DEFAULT_TASK_DISPLAY_SETTINGS:TaskDisplaySettings={implementation:'1w',professional:'1m',excludeIndividualDays:true};
 export function taskDisplaySettings(value:unknown):TaskDisplaySettings{
   const data=value as Partial<TaskDisplaySettings>|null;
   const valid=(value:unknown):value is TaskDisplayWindow=>['1d','1w','1m'].includes(value as string);
-  return {implementation:valid(data?.implementation)?data.implementation:'1w',professional:valid(data?.professional)?data.professional:'1m'};
+  return {implementation:valid(data?.implementation)?data.implementation:'1w',professional:valid(data?.professional)?data.professional:'1m',excludeIndividualDays:data?.excludeIndividualDays!==false};
 }
 /** 通知時期とは独立した、アカウントメニューへの表示開始日。期限超過は表示を続ける。 */
 export function visibleAccountTasks(tasks:AccountTask[],today:string,settings:TaskDisplaySettings){
@@ -64,12 +65,13 @@ export function visibleAccountTasks(tasks:AccountTask[],today:string,settings:Ta
 }
 
 /** 日別入力は書類の締切通知と分け、当日から表示する。本文はタスクへ含めない。 */
-export function dailyFuturePlanTasks(input:{today:string;officeId:string;staffId:string;children:{id?:string;fullName:string;archived?:boolean}[];records:Record<string,unknown>[]}):AccountTask[]{
+export function dailyFuturePlanTasks(input:{today:string;officeId:string;staffId:string;children:{id?:string;fullName:string;archived?:boolean}[];records:Record<string,unknown>[];excludeIndividualDays?:boolean;individualDaysOfWeek?:readonly number[]}):AccountTask[]{
   const now=dateValue(input.today),children=new Map(input.children.filter(child=>child.id&&!child.archived).map(child=>[child.id!,child]));
   if(!Number.isFinite(now)||!input.staffId)return [];
   return input.records.flatMap(record=>{
     const child=typeof record.childId==='string'?children.get(record.childId):undefined,date=typeof record.date==='string'?record.date:'';
     if(!child||record.officeId!==input.officeId||record.staffId!==input.staffId||record.type!=='future_plan_required'||record.status!=='pending'||!Number.isFinite(dateValue(date))||date>input.today)return [];
+    if(input.excludeIndividualDays!==false&&input.individualDaysOfWeek?.includes(new Date(dateValue(date)).getUTCDay()))return [];
     const childId=record.childId as string;
     return [{id:'daily-future:'+input.officeId+':'+childId+':'+date,childId,childName:child.fullName,book:'implementation' as const,kind:'future-plan' as const,label:'今後の予定を入力',dueDate:date,notifyDate:date,daysLeft:Math.round((dateValue(date)-now)/DAY),message:child.fullName+'の'+date.replaceAll('-','/')+'の今後の予定を入力してください',href:'/children/'+encodeURIComponent(childId)+'/support-plan/'+date.slice(0,7)+'?taskDate='+date}];
   }).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.childName.localeCompare(b.childName,'ja'));

@@ -1,12 +1,21 @@
 import {useDocumentAccess} from '../components/DocumentAccessBoundary';
+import {ReviewTextArea} from '../components/DocumentReview';
 import {measureReads} from '../lib/readDiagnostics';
 import {auditDocumentWrite} from '../lib/documentAudit';
+import {ForceObservationImportModal} from '../components/ForceObservationImportModal';
+import {applyObservationResults} from '../lib/forceObservationImport';
+import {menuTriggerClass} from '../components/ui/menuStyles';
 import {ChildSwitcher} from '../components/ChildSwitcher';
 import {DocumentTypeSelect} from '../components/DocumentTypeSelect';
+import {HeaderAccountActions} from '../components/HeaderAccountActions';
+import {DropdownPanel} from '../components/ui/DropdownPanel';
+import {menuActionClass} from '../components/ui/menuStyles';
+import {createPortal} from 'react-dom';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  Settings,
   Calendar,
   Save,
   Printer,
@@ -63,6 +72,9 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   const [logParams]=useSearchParams();
   const logDate=logParams.get('date')||'';
 
+  const [mobileHeaderSlot,setMobileHeaderSlot]=useState<HTMLElement|null>(null);
+  useEffect(()=>{setMobileHeaderSlot(document.getElementById('mobile-summary-header-slot'));},[]);
+
   // 今日の日付 (YYYY-MM-DD)
   const todayStr = useMemo(() => {
     const d = new Date();
@@ -100,9 +112,9 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
 
   // AI変換ステータス
-  const [isConvertingAll, setIsConvertingAll] = useState<boolean>(false);
+  const [observationImportScope,setObservationImportScope]=useState('');
   const [convertingRowId, setConvertingRowId] = useState<string | null>(null);
-  const [convertingStatus, setConvertingStatus] = useState<string>('');
+
 
   // 対象児童情報
   const currentChild = useMemo(() => {
@@ -172,7 +184,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   const loadForceSheet = useCallback(async () => {
     if (!childId || !serviceDate) return;
     const requestScope=selectedOfficeId+'_'+childId+'_'+serviceDate;
-    loadedForceScope.current='';setRows(DEFAULT_ROWS());setNotes('');setIsConvertingAll(false);setConvertingRowId(null);setConvertingStatus('');
+    loadedForceScope.current='';setRows(DEFAULT_ROWS());setNotes('');setObservationImportScope('');setConvertingRowId(null);
     try {
       const docKey = `${selectedOfficeId}_${childId}_${serviceDate}`;
       const docRef = doc(db, 'forceSheets', docKey);
@@ -444,52 +456,6 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
     return key ? key.trim() : null;
   };
 
-  // 様子の一括AI変換（80文字程度）
-  const handleConvertAllObservations = async () => {
-    const targetRows = rows.filter((r) => r.observation && r.observation.trim());
-    if (targetRows.length === 0) {
-      alert('変換対象の「様子」が入力されていません。チャットメモを反映するか直接入力してください。');
-      return;
-    }
-
-    const requestScope=forceScope;
-    const apiKey = getApiKey();
-    if (!apiKey) return;
-
-    setIsConvertingAll(true);
-    let successCount = 0;
-
-    try {
-      for (let i = 0; i < targetRows.length; i++) {
-        const row = targetRows[i];
-        setConvertingStatus(`AI変換中 (${i + 1}/${targetRows.length})...`);
-        try {
-          const converted = await convertToObservation(
-            row.observation,
-            apiKey,
-            row.activity,
-            `${i + 1} / ${targetRows.length}`
-          );
-          if(activeForceScope.current!==requestScope)return;
-          setRows((prev) =>
-            prev.map((r) => (r.id === row.id ? { ...r, observation: converted } : r))
-          );
-          successCount++;
-        } catch (err: any) {
-          console.error(`Error converting row ${row.id}:`, err);
-        }
-      }
-      showNotice(`「様子」をAIで一括変換しました (${successCount}件)`);
-    } catch (err: any) {
-      console.error('Batch AI conversion error:', err);
-      alert('AI変換中にエラーが発生しました');
-    } finally {
-      if(activeForceScope.current!==requestScope)return;
-      setIsConvertingAll(false);
-      setConvertingStatus('');
-    }
-  };
-
   // 様子の個別行AI変換（80文字程度）
   const handleConvertSingleObservation = async (row: ForceSheetRow) => {
     if (!row.observation || !row.observation.trim()) {
@@ -627,99 +593,64 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
     return 'bg-rose-50 text-rose-700 border-rose-200';
   };
 
+  const monthlyTasks=(compact=false)=><DropdownPanel label="月次作業" variant={compact?'icon':'content'} icon={<Calendar size={18}/>} triggerContent={compact?<Calendar size={18}/>:<span className={menuTriggerClass}><Calendar size={17} className="text-primary"/>月次作業</span>} itemCount={1}>
+    {close=><button type="button" className={menuActionClass} onClick={()=>{close();setObservationImportScope(forceScope);}}><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">1</span>様子を作成・一括反映</button>}
+  </DropdownPanel>;
+  const headerButtonClass='flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-50';
+  const dateControls=(compact=false)=><div className="flex min-w-0 items-center gap-2">
+    <button type="button" aria-label="前日" title="前日" onClick={()=>changeDateByOffset(-1)} className={headerButtonClass}><ChevronLeft size={18}/></button>
+    <input type="date" aria-label="サービス提供日" value={serviceDate} onChange={event=>{if(event.target.value){setServiceDate(event.target.value);setCreatedDate(event.target.value);}}} className={'min-h-10 min-w-0 rounded-xl border border-slate-200 bg-white px-2 text-sm font-semibold text-slate-700 '+(compact?'w-32':'w-36')}/>
+    <button type="button" aria-label="翌日" title="翌日" onClick={()=>changeDateByOffset(1)} className={headerButtonClass}><ChevronRight size={18}/></button>
+  </div>;
+  const settingsMenu=(compact=false)=><DropdownPanel label="強行シートの設定" icon={<Settings size={20}/>} itemCount={compact?4:2}>
+    {close=><>
+      <button type="button" className={menuActionClass} onClick={()=>{close();document.getElementById('force-sheet-author')?.scrollIntoView({behavior:'smooth',block:'center'});document.getElementById('force-sheet-author')?.focus({preventScroll:true});}}><Settings size={18}/>作成者・提供者の設定</button>
+      <button type="button" className={menuActionClass} onClick={()=>{close();setServiceDate(todayStr);setCreatedDate(todayStr);}}><Calendar size={18}/>今日を表示</button>
+      {compact&&<><button type="button" className={menuActionClass} onClick={()=>{close();handlePrint();}}><Printer size={18}/>印刷 / PDF</button><button type="button" className={menuActionClass} disabled={saving} onClick={()=>{close();void handleSave();}}><Save size={18}/>{saving?'保存中…':'書類を保存'}</button></>}
+    </>}
+  </DropdownPanel>;
+
   const serviceWareki = formatWareki(serviceDate);
   const createdWareki = formatWareki(createdDate);
 
   return (
     <div className="min-h-screen bg-slate-50/50 pb-20 print:bg-white print:p-0 print:m-0">
-      {/* 画面トップ アクションバー (印刷時は非表示) */}
-      <div className="bg-white/80 backdrop-blur-md border-b border-slate-200 sticky top-0 z-30 px-6 py-4 print:hidden shadow-xs">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <button
-              onClick={() => navigate(`/children/${childId}`)}
-              className="p-2 hover:bg-slate-100 rounded-xl text-slate-600 transition-colors flex items-center gap-1.5 text-sm font-medium cursor-pointer"
-            >
-              <ArrowLeft size={18} />
-              <span>児童詳細へ戻る</span>
-            </button>
-            <div className="h-5 w-px bg-slate-200" />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1><DocumentTypeSelect childId={childId!} month={serviceDate.slice(0,7)} current="force"/></h1>
-                <span className="px-2.5 py-0.5 bg-rose-50 text-rose-700 text-xs font-bold rounded-full border border-rose-200">
-                  重点管理
-                </span>
-              </div>
+      {mobileHeaderSlot&&createPortal(<div className="mobile-document-header pb-2">
+        <DocumentTypeSelect childId={childId!} month={serviceDate.slice(0,7)} current="force"/>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1"><ChildSwitcher childId={childId!} name={currentChild?.fullName||'読み込み中…'} childrenData={childrenData} officeId={selectedOfficeId} current="force" month={serviceDate.slice(0,7)}/></div>
+          {monthlyTasks(true)}
+          {dateControls(true)}
+          {settingsMenu(true)}
+        </div>
+      </div>,mobileHeaderSlot)}
+      <div className="px-4 pt-4 print:hidden md:px-6">
+        <div className="document-desktop-header mx-auto flex max-w-7xl flex-col justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-3 shadow-sm lg:flex-row lg:items-center">
+          <div className="flex min-w-0 items-center gap-3">
+            <button type="button" aria-label="実施状況の表へ戻る" title="実施状況の表へ戻る" onClick={()=>navigate('/monthly-summary')} className="shrink-0 rounded-xl p-2 text-slate-500 hover:bg-slate-100"><ArrowLeft size={20}/></button>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+              <h1 className="min-w-0"><DocumentTypeSelect childId={childId!} month={serviceDate.slice(0,7)} current="force"/></h1>
               <ChildSwitcher childId={childId!} name={currentChild?.fullName||'読み込み中…'} childrenData={childrenData} officeId={selectedOfficeId} current="force" month={serviceDate.slice(0,7)}/>
             </div>
           </div>
-
-          <div className="flex items-center gap-3">
-            {/* サービス提供日（チャットメモ連動） */}
-            <div className="flex items-center bg-slate-100 rounded-xl p-1 border border-slate-200">
-              <button
-                onClick={() => changeDateByOffset(-1)}
-                className="p-1.5 hover:bg-white hover:text-slate-800 rounded-lg text-slate-500 transition-all cursor-pointer"
-                title="前日"
-              >
-                <ChevronLeft size={18} />
-              </button>
-              <div className="flex items-center gap-1.5 px-3">
-                <Calendar size={16} className="text-slate-500" />
-                <input
-                  type="date"
-                  value={serviceDate}
-                  onChange={(e) => {
-                    setServiceDate(e.target.value);
-                    setCreatedDate(e.target.value);
-                  }}
-                  className="bg-transparent text-sm font-bold text-slate-700 outline-none cursor-pointer"
-                />
-              </div>
-              <button
-                onClick={() => changeDateByOffset(1)}
-                className="p-1.5 hover:bg-white hover:text-slate-800 rounded-lg text-slate-500 transition-all cursor-pointer"
-                title="翌日"
-              >
-                <ChevronRight size={18} />
-              </button>
-            </div>
-
-            <button
-              onClick={() => {
-                setServiceDate(todayStr);
-                setCreatedDate(todayStr);
-              }}
-              className="px-3 py-2 text-xs font-semibold bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-xl transition-colors shadow-2xs cursor-pointer"
-            >
-              今日
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            {monthlyTasks()}
+            <button type="button" aria-label="印刷" title="印刷 / PDF" onClick={handlePrint} className={headerButtonClass}><Printer size={20}/></button>
+            {dateControls()}
+            <button type="button" onClick={()=>void handleSave()} disabled={saving} className="flex min-h-10 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50">
+              {saveSuccess?<CheckCircle2 size={18}/>:<Save size={18}/>}{saving?'保存中…':saveSuccess?'保存完了':'保存する'}
             </button>
-
-            <button
-              onClick={handlePrint}
-              className="flex items-center gap-1.5 px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm border border-slate-200 rounded-xl shadow-2xs transition-all active:scale-95 cursor-pointer"
-            >
-              <Printer size={16} className="text-slate-600" />
-              <span>印刷 / PDF</span>
-            </button>
-
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className={`flex items-center gap-1.5 px-5 py-2 rounded-xl font-bold text-sm shadow-md transition-all active:scale-95 cursor-pointer ${
-                saveSuccess
-                  ? 'bg-emerald-600 text-white shadow-emerald-200'
-                  : 'bg-primary hover:bg-primary-hover text-white shadow-primary/25'
-              }`}
-            >
-              {saveSuccess ? <CheckCircle2 size={16} /> : <Save size={16} />}
-              <span>{saving ? '保存中...' : saveSuccess ? '保存完了' : '書類を保存'}</span>
-            </button>
+            {settingsMenu()}
+            <HeaderAccountActions/>
           </div>
         </div>
       </div>
 
+      {observationImportScope===forceScope&&<ForceObservationImportModal key={forceScope} date={serviceDate} rows={rows} onClose={()=>setObservationImportScope('')} onApply={(sources,results)=>{
+        if(activeForceScope.current!==observationImportScope)throw new Error('別の書類に切り替わりました。開き直してください。');
+        const updated=applyObservationResults(rows,sources,results);
+        setRows(updated);setObservationImportScope('');showNotice(results.length+'件の様子を反映しました。書類を保存してください。');
+      }}/>}
       {feedbackNotice && (
         <div className="fixed bottom-6 right-6 z-50 bg-slate-900/90 backdrop-blur-md text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border border-white/10 animate-fade-in print:hidden">
           <Sparkles size={18} className="text-amber-300 flex-shrink-0 animate-spin" />
@@ -785,6 +716,8 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
                     {/* staff内から選択式（手動入力も可能） */}
                     <div className="flex items-center gap-1">
                       <select
+                        id="force-sheet-author"
+                        aria-label="作成者名"
                         value={staffList.some((s) => s.name === authorName) ? authorName : authorName ? '__custom__' : ''}
                         onChange={(e) => {
                           if (e.target.value !== '__custom__') {
@@ -898,21 +831,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
 
                 <div className="h-4 w-px bg-slate-200 mx-1" />
 
-                {/* AI一括変換ボタン */}
-                <button
-                  type="button"
-                  onClick={handleConvertAllObservations}
-                  disabled={isConvertingAll}
-                  className="flex items-center gap-1.5 px-3 py-1 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-lg text-xs font-bold shadow-sm shadow-purple-200 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
-                  title="専門的支援実施計画の基準に準拠し、各行の様子を約80文字の専門的記述に一括変換します"
-                >
-                  {isConvertingAll ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (
-                    <Sparkles size={13} />
-                  )}
-                  <span>{isConvertingAll ? convertingStatus || 'AI変換中...' : '✨ 様子をAI一括変換 (80文字)'}</span>
-                </button>
+
               </div>
 
               <div className="text-[11px] text-slate-400">
@@ -973,12 +892,14 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
 
                       {/* 様子（チャットメモ本文反映先・タグ不要・手動入力可・AI変換対応） */}
                       <td className="border border-slate-800 p-2 align-top bg-amber-50/10">
-                        <textarea
+                        <ReviewTextArea
+                          autoSize
+                          reviewField={'force-observation:'+row.id}
                           rows={3}
                           value={row.observation}
                           onChange={(e) => handleRowChange(row.id, 'observation', e.target.value)}
                           placeholder="クリックで右のチャットメモが入ります（直接入力も可）"
-                          className="w-full bg-transparent outline-none text-xs md:text-sm text-slate-800 leading-relaxed resize-y placeholder:text-slate-300 font-medium"
+                          className="block w-full bg-transparent outline-none text-xs md:text-sm text-slate-800 leading-relaxed resize-none overflow-hidden placeholder:text-slate-300 font-medium"
                         />
                         {/* 文字数 & 個別AI変換ボタン */}
                         <div className="flex items-center justify-between mt-1 pt-1 border-t border-slate-200/60 print:hidden text-[10px] text-slate-400">
@@ -989,7 +910,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
                             <button
                               type="button"
                               onClick={() => handleConvertSingleObservation(row)}
-                              disabled={convertingRowId === row.id || isConvertingAll}
+                              disabled={convertingRowId === row.id}
                               className="flex items-center gap-1 text-purple-600 hover:text-purple-800 font-bold hover:bg-purple-50 px-1.5 py-0.5 rounded transition-colors cursor-pointer disabled:opacity-50"
                               title="この行の様子をAI変換 (80文字程度)"
                             >

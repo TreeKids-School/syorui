@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript');
+function load(file){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>id.startsWith('.')?load(path.resolve(path.dirname(file),id+'.ts')):require(id));return exports;}
+const {registeredImplementationChildren:registered}=load('src/lib/registeredImplementationPlans.ts');
+const children=[{id:'saved',offices:['office']},{id:'missing',offices:['office']},{id:'legacy',offices:['office']},{id:'ambiguous',offices:['office','other']}];
+const rows=[{id:'office_saved_2026-12',data:{officeId:'office',childId:'saved',month:'2026-12',goals:''}},{id:'office_missing_2026-11',data:{officeId:'office',childId:'missing',month:'2026-11'}},{id:'other_missing_2026-12',data:{officeId:'other',childId:'missing',month:'2026-12'}},{id:'legacy_2026-12',data:{childId:'legacy',month:'2026-12'}},{id:'ambiguous_2026-12',data:{childId:'ambiguous',month:'2026-12'}}];
+assert.deepEqual([...registered(rows,children,'office','2026-12')].sort(),['legacy','saved']);
+assert.deepEqual([...registered(rows,children,'office','2026-11')],['missing']);
+assert.equal(registered([{id:'other_saved_2026-12',data:{officeId:'office',childId:'saved',month:'2026-12'}}],children,'office','2026-12').size,0);
+assert.equal(registered([{id:'legacy_2026-12',data:{month:'2026-12'}}],children,'office','2026-12').size,1,'an id-only old record must not register every child');
+assert.equal(registered([],children,'office','2026-12').size,0,'attendance and virtual editor rows are not saved plans');
+const tasks=load('src/lib/accountTasks.ts');
+const input={today:'2026-12-12',officeId:'office',children:[{id:'missing',fullName:'未登録の架空児童'}],ownStaffId:'staff',assignments:{missing:'staff'},completed:new Set(),plans:[],role:'staff',settings:tasks.DEFAULT_NOTIFICATION_SETTINGS};
+const pending=tasks.buildAccountTasks(input);assert.equal(pending.length,1);assert.equal(pending[0].kind,'completion');
+assert.equal(tasks.visibleAccountTasks(pending,input.today,{...tasks.DEFAULT_TASK_DISPLAY_SETTINGS,implementation:'1m'}).length,1);
+assert.equal(tasks.visibleAccountTasks(pending,input.today,{...tasks.DEFAULT_TASK_DISPLAY_SETTINGS,implementation:'1w'}).length,0);
+assert.equal(tasks.buildAccountTasks({...input,completed:new Set(['missing'])}).length,0);
+console.log('PASS: saved plan presence is child/office/display-month scoped, handles valid legacy IDs, and missing current-month plans remain assigned completion tasks subject to display timing');
