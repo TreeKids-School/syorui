@@ -1,4 +1,5 @@
 import {ViewportModal} from './ViewportModal';
+import {ClinicalDraftHistory} from './ClinicalDraftHistory';
 import {clinicalRuntime} from '../lib/clinicalFirestore';
 import {useEffect, useRef, useState} from 'react';
 import {collection, getDocsFromServer, limit, orderBy, query, startAfter} from '../lib/clinicalFirestore';
@@ -42,6 +43,7 @@ export function SupportChangeHistory({officeId, childId, month, onClose}: {offic
     <section role="dialog" aria-modal="true" aria-labelledby="support-history-title" className="flex max-h-[90dvh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
       <header className="flex items-center justify-between border-b border-slate-100 px-5 py-4"><h2 id="support-history-title" className="font-bold">変更履歴（{month.replace('-','年')}月）</h2><button autoFocus type="button" aria-label="変更履歴を閉じる" onClick={onClose} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"><X size={20}/></button></header>
       <div className="overflow-auto p-4">
+        <ClinicalDraftHistory officeId={officeId} childId={childId} month={month}/>
         <button type="button" disabled={sharedLoading} onClick={()=>void loadShared()} className="mb-4 min-h-10 rounded-xl border border-slate-200 px-4 text-sm disabled:opacity-50">{sharedLoading?'読み込み中…':'通信・今後の予定の共通履歴'}</button>
         {sharedEntries&&<section className="mb-5 space-y-3 rounded-2xl border border-slate-200 p-4 text-sm"><h3 className="font-semibold">共通正本の保存履歴</h3>{sharedEntries.length===0&&<p>正本として確定した通信の履歴はまだありません。旧データは変更していません。</p>}{sharedEntries.map(entry=><details key={entry.id} className="rounded-xl border border-slate-200 p-3"><summary>{entry.scope?.date}／第{entry.revision}版／{entry.app==='diary'?'日誌':'書類'}／{time(entry.at)}／{entry.actor}</summary><div className="mt-3 grid gap-3 md:grid-cols-2"><pre className="whitespace-pre-wrap break-all">変更前：{JSON.stringify(entry.before,null,2)}</pre><pre className="whitespace-pre-wrap break-all">変更後：{JSON.stringify(entry.after,null,2)}</pre></div></details>)}</section>}
         {error && <p role="alert" className="mb-3 text-sm text-rose-600">{error}<button type="button" onClick={() => void load(cursor)} className="ml-2 underline">再試行</button></p>}

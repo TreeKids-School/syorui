@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript'),React=require('react');
+function load(file,imports){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:1,target:9,jsx:4}}).outputText)(exports,id=>imports[id]||require(id));return exports;}
+const view=load('src/lib/clinicalConflictView.ts',{});
+let drafts=[{id:'hidden-request',edits:[{scope:{officeId:'office',childId:'a',date:'2026-12-01'},patch:{futurePlan:'保持した予定'}}]},{id:'other-office',edits:[{scope:{officeId:'other',childId:'a',date:'2026-12-01'},patch:{futurePlan:'別事業所の秘密'}}]},{id:'other-child',edits:[{scope:{officeId:'office',childId:'b',date:'2026-12-01'},patch:{futurePlan:'別児童の秘密'}}]}];
+let index=0;const history=load('src/components/ClinicalDraftHistory.tsx',{react:{...React,useContext:()=>({children:[{id:'a',fullName:'架空児童'}]}),useEffect:()=>{},useState:initial=>[index++===0?drafts:initial,()=>{}]},'../lib/clinicalFirestore':{clinicalRuntime:{savedDrafts:()=>drafts}},'../lib/clinicalConflictView':view,'./OfficeNavigationContext':{OfficeNavigationContext:{}}});
+const text=node=>typeof node==='string'?node:node&&typeof node==='object'?React.Children.toArray(node.props?.children).map(text).join(''):'';
+const shown=text(history.ClinicalDraftHistory({officeId:'office',childId:'a',month:'2026-12'}));
+for(const value of ['架空児童','保持した予定','今後の予定','文章をコピー'])assert.ok(shown.includes(value));
+for(const value of ['別事業所の秘密','別児童の秘密','hidden-request','futurePlan'])assert.ok(!shown.includes(value));
+const conflictSource=fs.readFileSync('src/components/ClinicalSaveConflicts.tsx','utf8');assert.match(conflictSource,/if\(!conflict\)return null/);assert.ok(!conflictSource.includes('保持した下書き'));
+assert.ok(fs.readFileSync('src/components/SupportChangeHistory.tsx','utf8').includes('<ClinicalDraftHistory officeId={officeId} childId={childId} month={month}'));
+let predicate,reset=0,proceed=0,effect,cleanup;const listeners=new Map();globalThis.window={addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:name=>listeners.delete(name)};
+const blocker={state:'blocked',reset:()=>reset++,proceed:()=>proceed++};
+const guard=load('src/components/UnsavedFuturePlanGuard.tsx',{react:{...React,useEffect:fn=>{effect=fn;}},'react-router-dom':{useBlocker:fn=>{predicate=fn;return blocker;}},'./ViewportModal':{ViewportModal:'modal'}});
+let tree=guard.UnsavedFuturePlanGuard({when:true});cleanup=effect();assert.ok(listeners.has('beforeunload'));
+let prevented=0;listeners.get('beforeunload')({preventDefault:()=>prevented++,returnValue:undefined});assert.equal(prevented,1);
+assert.equal(predicate({currentLocation:{pathname:'/a',search:''},nextLocation:{pathname:'/b',search:''}}),true);assert.equal(predicate({currentLocation:{pathname:'/a',search:''},nextLocation:{pathname:'/a',search:''}}),false);
+const nodes=[];function walk(node){if(!node||typeof node!=='object')return;nodes.push(node);React.Children.forEach(node.props?.children,walk);}walk(tree);
+nodes.find(node=>node.type==='button'&&text(node)==='入力に戻る').props.onClick();assert.equal(reset,1);assert.equal(proceed,0);
+nodes.find(node=>node.type==='button'&&text(node)==='保存せずに移動').props.onClick();assert.equal(proceed,1);cleanup();assert.equal(listeners.size,0);
+blocker.state='unblocked';assert.equal(guard.UnsavedFuturePlanGuard({when:false}),null);assert.equal(predicate({currentLocation:{pathname:'/a'},nextLocation:{pathname:'/b'}}),false);
+console.log('PASS: retained drafts appear only in scoped history without internal IDs; unsaved route changes and browser close warn, cancel stays, proceed never saves, clean pages do not warn');

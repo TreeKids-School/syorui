@@ -13,6 +13,9 @@ const input={officeId:'office_a',month:'2026-12',childId:'child_a',childName:'�
 const scope=model.futurePlanTaskScope(input);
 assert.deepEqual(plain(scope.adoptedDates),['2026-12-02','2026-12-03']);
 assert.deepEqual(plain(scope.missingDates),['2026-12-02']);
+const greenOnly=model.futurePlanTaskScope({...input,adoptedDates:['12月2日','12月3日','12月4日'],rows:[{date:'12月2日',archived:false,content:{futurePlan:''}},{date:'12月3日',archived:false,content:{futurePlan:'保存済みの予定'}},{date:'12月4日',archived:false,content:{futurePlan:' \n'}},{date:'12月5日',archived:false,content:{futurePlan:''}}]});
+assert.deepEqual(plain(greenOnly.missingDates),['2026-12-02','2026-12-04'],'green frames without ◎ remain tasks even when other days are complete; an unselected day is excluded');
+assert.deepEqual(plain(model.futurePlanTaskChanges(greenOnly,'staff_a',null).changes).map(item=>[item.date,item.status]),[['2026-12-02','pending'],['2026-12-04','pending']]);
 assert.equal(model.futurePlanTaskScope({...input,futures:{'12月2日':'日誌の予定'}}).missingDates.length,0);
 assert.deepEqual(plain(model.canonicalTaskDates(['2026-12-32','2026-11-02','12月2日','2026-12-02'],'2026-12')),['2026-12-02']);
 let result=model.futurePlanTaskChanges(scope,'staff_a',null);

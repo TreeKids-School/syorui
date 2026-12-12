@@ -32,7 +32,7 @@ async function scenario(){
   const rows=[];for(const id of rowIds){const snapshot=await runtime.getDoc(sdk.doc(sdk.firestore,'daily_reports',id)),data=snapshot.data();documentBases.set(snapshot.ref.path,runtime.acceptCleanDocument(snapshot,{officeId,childId,date:data.date}));rows.push({...data,id,localKey:id,date:'12月'+Number(data.date.slice(8))+'日'});}
   const meta={childId,month,goals:'目標',author:'検証職員',createdAt:'2026-12-01'};
   const state={rows,status:'idle',permission:true,checks:0,failAudit:false,errors:[]};
-  const access={verify:async()=>{state.checks++;if(!state.permission)throw Error('lease lost');},track:promise=>promise};
+  const access={get writable(){return state.permission;},verify:async()=>{state.checks++;if(!state.permission)throw Error('lease lost');},track:promise=>promise};
   const context={planMeta:meta,childId,selectedOfficeId:officeId,currentMonth:month,loadedScope:{current:scope},activeScope:{current:scope},lastSavedDraft:{current:scope+':'+save.supportDraftSignature(meta,rows)},sharedEditingRevisions:{current:new Map(rowIds.map((_id,index)=>[officeId+'~'+childId+'~'+month+'-0'+(index+1),2]))},
     rows,saveGeneration:{current:0},auditBaseline:{current:{scope,snapshot:{meta,rows:structuredClone(rows)}}},originalExternal:{current:new Map(rows.map(row=>[row.id,row.content.externalInfo]))},originalDocumentFutures:{current:new Map(rows.map(row=>[row.id,row.content.futurePlan]))},assignedSaveIds:{current:new Map()},pendingRowDeletions:{current:new Map()},officeAttendanceDateKeys:new Set(['12月1日','12月2日']),documentAccess:access,clinicalRuntime:runtime,documentClinicalBatch,clinicalDocumentBases:{current:documentBases},
     supportDraftSignature:save.supportDraftSignature,supportDailyUpdate:daily.supportDailyUpdate,supportDateKey:office.supportDateKey,supportRowDeletions:save.supportRowDeletions,mergeSavedSupportIds:save.mergeSavedSupportIds,isEmptyNewSupportRecord:()=>false,describeSupportChanges,appendDocumentAudit,
@@ -42,8 +42,15 @@ async function scenario(){
   context.latestDraft={current:{scope,signature:save.supportDraftSignature(meta,rows)}};
   const edit=(field,value)=>{state.rows=state.rows.map((row,index)=>index?row:{...row,content:{...row.content,[field]:value}});context.rows=state.rows;context.latestDraft.current.signature=save.supportDraftSignature(meta,state.rows);};
   const saveNow=()=>actual(persist,{...context,rows:state.rows})();
-  const refreshNow=()=>actual(refresh,{...context,rows:state.rows,saveStatus:state.status})();
-  return {runtime,context,state,edit,saveNow,refreshNow,rowIds,conflictEvents,identity:{officeId,childId,date:month+'-01'},hold:()=>{hold=true;return new Promise(resolve=>entered=resolve);},release:()=>acknowledge()};
+  const refreshNow=savedPlan=>actual(refresh,{...context,rows:state.rows,saveStatus:state.status})(savedPlan);
+  const draftState={current:{}};
+  const manualSource=fs.readFileSync('src/pages/SupportImplementation.tsx','utf8').replace(/\r\n/g,'\n');
+  const start=manualSource.indexOf('  const planIdentity='),end=manualSource.indexOf('  useEffect(()=>{\n    const settle=',start);
+  const manualCode=ts.transpileModule(manualSource.slice(start,end),{compilerOptions:{target:9}}).outputText;
+  const manualContext={...context,draftState,treeRequestDates:(_month,dates)=>dates.map(date=>month+'-'+date.match(/月(\d+)日/)[1].padStart(2,'0')),putPlanDraft:(key,value)=>{if(value)draftState.current[key]=value;else delete draftState.current[key];},deferredTree:{current:{clear(){}}},refreshSharedView:{current:refreshNow}};
+  const manual=new Function(...Object.keys(manualContext),manualCode+';return {editPlanCell,savePlanCell};')(...Object.values(manualContext));
+  const typePlan=text=>manual.editPlanCell(state.rows[0],text),savePlan=()=>manual.savePlanCell(state.rows[0]);
+  return {runtime,context,state,edit,saveNow,refreshNow,typePlan,savePlan,draftState,rowIds,conflictEvents,identity:{officeId,childId,date:month+'-01'},hold:()=>{hold=true;return new Promise(resolve=>entered=resolve);},release:()=>acknowledge()};
 }
 
 const a=await scenario(),before=sdk.inspectLocalDatabase();
@@ -58,36 +65,39 @@ console.log('PASS: actual SupportImplementation save changes only the edited res
 const b=await scenario();
 await sdk.setDoc(sdk.doc(sdk.firestore,'offices','demo-office','monthly_staff_assignments','2026-12'),{assignments:{[b.identity.childId]:'local-diary-staff'}});
 await sdk.setDoc(sdk.doc(sdk.firestore,'offices','demo-office','document_task_index',b.identity.childId+'_2026-12'),{staffId:'local-diary-staff',childName:'検証児童',recordDates:{[b.rowIds[0]]:b.identity.date},adoptedDates:[b.identity.date],pendingDates:[b.identity.date]});
-b.edit('futurePlan','入力した予定');b.edit('isVerified',true);await b.saveNow();
+
+b.typePlan('入力した予定');b.edit('isVerified',true);await b.saveNow();
 after=sdk.inspectLocalDatabase();
-assert.equal(after['communicationRecords/'+b.identity.officeId+'~'+b.identity.childId+'~'+b.identity.date].fields.futurePlan,'入力した予定');
+assert.equal(after['communicationRecords/'+b.identity.officeId+'~'+b.identity.childId+'~'+b.identity.date].fields.futurePlan,'正本の予定01');
 assert.equal(after['daily_reports/'+b.rowIds[0]].content.isVerified,true);
+await b.savePlan();after=sdk.inspectLocalDatabase();
+assert.equal(after['communicationRecords/'+b.identity.officeId+'~'+b.identity.childId+'~'+b.identity.date].fields.futurePlan,'入力した予定');
 assert.equal(after['staff/local-diary-staff/tasks/document_future_plan_demo-office_'+b.identity.childId+'_'+b.identity.date].status,'completed');
-console.log('PASS: actual future-plan input and related row verification/task commit in one gateway operation');
+assert.equal(b.state.rows[0].content.futurePlan,'入力した予定');
+console.log('PASS: other-field autosave never sends the plan; explicit per-cell save commits text and completes its task');
 
-const c=await scenario();c.edit('futurePlan','書類側の下書き');c.edit('isVerified',true);
+const c=await scenario();c.typePlan('書類側の下書き');
 const diary=createClinicalRuntime(sdk,{db:sdk.firestore,auth:sdk.auth,app:'diary'});await diary.getDoc(sdk.doc(sdk.firestore,'daily_reports',c.rowIds[0]));
-await diary.saveShared(c.identity,{futurePlan:'日誌側が先に保存'},2);const beforeConflict=sdk.inspectLocalDatabase();await c.saveNow();
-assert.equal(c.state.status,'error');assert.deepEqual(sdk.inspectLocalDatabase(),beforeConflict);
-assert.equal(c.state.rows[0].content.futurePlan,'書類側の下書き');assert.equal(c.conflictEvents.at(-1).code,'clinical-conflict');
-console.log('PASS: actual document autosave after the diary save stops both shared text and related row state while retaining the draft');
+await diary.saveShared(c.identity,{futurePlan:'日誌側が先に保存'},2);const beforeConflict=sdk.inspectLocalDatabase();await c.savePlan();
+assert.deepEqual(sdk.inspectLocalDatabase(),beforeConflict);
+assert.equal(Object.values(c.draftState.current)[0].text,'書類側の下書き');assert.ok(Object.values(c.draftState.current)[0].requestId);assert.equal(c.conflictEvents.at(-1).code,'clinical-conflict');
+console.log('PASS: same-field concurrent manual save stops, changes nothing and retains the typed draft');
 
-const d=await scenario();d.edit('futurePlan','第3版の予定');const committed=d.hold(),pending=d.saveNow();await committed;
-const external=createClinicalRuntime(sdk,{db:sdk.firestore,auth:sdk.auth,app:'diary'});await external.getDoc(sdk.doc(sdk.firestore,'daily_reports',d.rowIds[0]));await external.saveShared(d.identity,{body:'先に届く第4版の本文'},3);
-const newest=sdk.inspectLocalDatabase()['communicationRecords/'+d.identity.officeId+'~'+d.identity.childId+'~'+d.identity.date];d.runtime.ingest([newest]);d.edit('futurePlan','保存中に追加入力した予定');d.release();await pending;
-assert.equal(d.runtime.record(d.identity).revision,4);assert.equal(d.runtime.baseRevision(d.identity),3);
-assert.equal(d.context.sharedEditingRevisions.current.get(d.identity.officeId+'~'+d.identity.childId+'~'+d.identity.date),3);
-d.refreshNow();assert.equal(d.state.rows[0].content.futurePlan,'保存中に追加入力した予定');
-console.log('PASS: actual late acknowledgement keeps the newest display revision, the saved editing base, and subsequent local typing distinct');
+const d=await scenario();d.typePlan('第3版の予定');const committed=d.hold(),pending=d.savePlan();await committed;
+const external=createClinicalRuntime(sdk,{db:sdk.firestore,auth:sdk.auth,app:'diary'});await external.getDoc(sdk.doc(sdk.firestore,'daily_reports',d.rowIds[0]));await external.saveShared(d.identity,{futurePlan:'先に届く第4版の予定'},3);
+const newest=sdk.inspectLocalDatabase()['communicationRecords/'+d.identity.officeId+'~'+d.identity.childId+'~'+d.identity.date];d.runtime.ingest([newest]);d.edit('resultInfo','別欄の未保存の追加入力');d.release();await pending;
+assert.equal(d.runtime.record(d.identity).revision,4);assert.equal(d.state.rows[0].content.futurePlan,'先に届く第4版の予定');assert.equal(d.state.rows[0].content.resultInfo,'別欄の未保存の追加入力');
+assert.equal(d.context.sharedEditingRevisions.current.get(d.identity.officeId+'~'+d.identity.childId+'~'+d.identity.date),4);
+console.log('PASS: late manual acknowledgement cannot rewind newer text or lose dirty input in another field');
 
-const e=await scenario();e.edit('futurePlan','旧日への入力');const oldCommitted=e.hold(),oldSave=e.saveNow();await oldCommitted;
+const e=await scenario();e.typePlan('旧日への入力');const oldCommitted=e.hold(),oldSave=e.savePlan();await oldCommitted;
 e.context.activeScope.current='other-office_other-child_2027-01';e.context.originalExternal.current=new Map([['new-row','新しい児童の本文']]);e.context.originalDocumentFutures.current=new Map();e.state.rows=[{id:'new-row',content:{futurePlan:'新しい日付'}}];e.release();await oldSave;
 assert.deepEqual([...e.context.originalExternal.current],[['new-row','新しい児童の本文']]);assert.equal(e.context.originalDocumentFutures.current.size,0);assert.equal(e.state.rows[0].id,'new-row');
-console.log('PASS: actual old save completion cannot populate the newly selected office/child/month maps or replace its rows');
+console.log('PASS: old manual save completion cannot replace another child/month or its maps');
 
-const f=await scenario();f.edit('futurePlan','履歴保存と一緒に確定');f.edit('isVerified',true);f.state.failAudit=true;
-const beforeAuditFailure=sdk.inspectLocalDatabase();await f.saveNow();assert.equal(f.state.status,'error');assert.deepEqual(sdk.inspectLocalDatabase(),beforeAuditFailure);assert.equal(f.state.rows[0].content.futurePlan,'履歴保存と一緒に確定');
-console.log('PASS: actual document save rolls back canonical text, related state and tasks when related history storage fails');
+const f=await scenario();f.typePlan('まだ送らない予定');f.edit('isVerified',true);f.state.failAudit=true;
+const beforeAuditFailure=sdk.inspectLocalDatabase();await f.saveNow();assert.equal(f.state.status,'error');assert.deepEqual(sdk.inspectLocalDatabase(),beforeAuditFailure);assert.equal(Object.values(f.draftState.current)[0].text,'まだ送らない予定');
+console.log('PASS: failed other-field/history autosave changes nothing and keeps the independent plan draft');
 
 const leaseModel=load('src/lib/documentLeaseModel.ts'),leaseRef=sdk.doc(sdk.firestore,...leaseModel.documentLeasePath('demo-office','reopen-child','implementation'));
 const locks=createClinicalRuntime(sdk,{db:sdk.firestore,auth:sdk.auth,app:'documents'});
@@ -109,16 +119,16 @@ const created=await scenario();created.state.rows=created.state.rows.map((row,i)
 console.log('PASS: actual newly created row receives its committed editor baseline for subsequent autosave');
 
 const disjoint=await scenario();
-disjoint.edit('futurePlan','書類で予定を入力');
+disjoint.typePlan('書類で予定を入力');
 const journal=createClinicalRuntime(sdk,{db:sdk.firestore,auth:sdk.auth,app:'diary'});
 await journal.getDoc(sdk.doc(sdk.firestore,'daily_reports',disjoint.rowIds[0]));
 await journal.saveShared(disjoint.identity,{body:'日誌で本文を保存'},2);
-await disjoint.saveNow();
-assert.equal(disjoint.state.status,'saved');
+await disjoint.savePlan();
+assert.equal(Object.keys(disjoint.draftState.current).length,0);
 assert.equal(disjoint.conflictEvents.length,0);
 const mergedKey=disjoint.identity.officeId+'~'+disjoint.identity.childId+'~'+disjoint.identity.date;
 assert.deepEqual(sdk.inspectLocalDatabase()['communicationRecords/'+mergedKey].fields,{body:'日誌で本文を保存',futurePlan:'書類で予定を入力'});
 const reloaded=await disjoint.runtime.getDoc(sdk.doc(sdk.firestore,'daily_reports',disjoint.rowIds[0]));
 assert.equal(reloaded.data().content.externalInfo,'日誌で本文を保存');
 assert.equal(reloaded.data().content.futurePlan,'書類で予定を入力');
-console.log('PASS: actual document autosave and the diary save merge separate fields without a prompt; both survive reloading');
+console.log('PASS: actual manual per-cell save and the diary save merge separate fields without a prompt; both survive reloading');

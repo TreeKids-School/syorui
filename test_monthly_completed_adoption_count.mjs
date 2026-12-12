@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript');
+const source=ts.createSourceFile('MonthlySummary.tsx',fs.readFileSync('src/pages/MonthlySummary.tsx','utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+let cell,count;function visit(node){if(ts.isVariableDeclaration(node)){if(node.name.getText(source)==='getCellDetails')cell=node.initializer;if(node.name.getText(source)==='selectedCount')count=node.initializer;}ts.forEachChild(node,visit);}visit(source);assert.ok(cell&&count);
+const child={id:'a'},selectedDaysMap={a:new Set([1,2,4,5,6,7])};
+const attendance={};for(let day=1;day<=7;day++)attendance[`12月${day}日`]={officeId:'office'};
+attendance['12月5日'].isAbsent=true;attendance['12月6日'].officeId='other';attendance['12月7日'].isWaitlist=true;
+const mergedData={attendance:{a:attendance},dailyReports:{a:{}},treeCommTexts:{},treeCommFutures:{a:{}}};
+for(const day of [1,3,5,6,7])mergedData.dailyReports.a[`12月${day}日`]={id:'row-'+day,content:{futurePlan:'保存済みの予定'}};
+mergedData.dailyReports.a['12月2日']={id:'blank',content:{futurePlan:'　 \n'}};
+mergedData.treeCommFutures.a['12月4日']='日誌に保存した予定';
+const code=ts.transpileModule('const getCellDetails='+cell.getText(source)+';const count='+count.getText(source)+';exports.count=count;', {compilerOptions:{target:9,module:1,jsx:4}}).outputText;
+function actual(){const exports={};new Function('exports','require','child','selectedDaysMap','mergedData','monthNum','selectedOfficeId',code)(exports,require,child,selectedDaysMap,mergedData,12,'office');return exports.count;}
+assert.equal(actual(),2,'only selected attending days 1 and 4 have ◎; blank, unselected, absent, other office and waitlist are excluded');
+selectedDaysMap.a.delete(1);assert.equal(actual(),1);
+mergedData.treeCommFutures.a['12月4日']='';assert.equal(actual(),0);
+mergedData.dailyReports.a['12月2日'].content.futurePlan='保存成功した予定';assert.equal(actual(),1);
+console.log('PASS: actual table count requires both green selection and ◎, follows saved plan changes, excludes absent/waitlisted/other-office dates');

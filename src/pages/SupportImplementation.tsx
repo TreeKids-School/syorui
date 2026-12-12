@@ -2,6 +2,7 @@ import {supportMonthlyWorkflowStatus} from '../lib/supportMonthlyWorkflowStatus'
 import {clinicalRuntime,watchSharedClinicalMonth} from '../lib/clinicalFirestore';
 import {documentClinicalBatch} from '../lib/documentClinicalBatch';
 import {prepareDocumentInitialRows} from '../lib/prepareDocumentInitialRows';
+import {readManualFutureDrafts,retainManualFutureDraft,hasManualFutureDrafts,type ManualFutureDraft} from '../lib/manualFutureDraftStore';
 import {clinicalRefreshMatches} from '../lib/clinicalRefreshScope';
 import {useFuturePlanTaskSharing} from '../hooks/useFuturePlanTaskSharing';
 import {futurePlanTaskScope} from '../lib/sharedFuturePlanTasks';
@@ -10,7 +11,7 @@ import {unifyFuturePlan} from '../lib/unifyFuturePlan';
 import {TreeDateCheck,type TreeDateCheckHandle} from '../components/TreeDateCheck';
 import {checkTreeDates} from '../lib/treeDateCheck';
 import {FuturePlanConflictNotice} from '../components/FuturePlanConflictNotice';
-import {futurePlanConflicts,treeCommunicationConflicts,futurePlanComparisonRows,legacySourcePlans,resolveFuturePlanConflict,type FuturePlanConflict,type FuturePlanResolution} from '../lib/futurePlanConflicts';
+import {treeCommunicationConflicts,legacySourcePlans,resolveFuturePlanConflict,type FuturePlanConflict,type FuturePlanResolution} from '../lib/futurePlanConflicts';
 import {groupSupportDailyRecords,supportDateIsVisible,supportDailyUpdate} from '../lib/supportDailyRecords';
 import {DocumentReviewProvider,DocumentReviewToolbar} from '../components/DocumentReview';
 import {createDeferredTreeReader,collectOfficeTreeTexts,treeRequestDates,type TreeSourceRecord} from '../lib/deferredTreeCommunications';
@@ -33,6 +34,7 @@ import {DocumentTypeSelect} from '../components/DocumentTypeSelect';
 import {MonthPicker} from '../components/ui/MonthPicker';
 import {ViewportModal} from '../components/ViewportModal';
 import {SupportChangeHistory} from '../components/SupportChangeHistory';
+import {UnsavedFuturePlanGuard} from '../components/UnsavedFuturePlanGuard';
 import {describeSupportChanges} from '../lib/supportChangeHistory';
 import type {SupportSnapshot} from '../lib/supportChangeHistory';
 import {StaffAccountContext} from '../components/StaffAccountBadge';
@@ -111,7 +113,7 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
   }, [childId, urlMonth, navigate]);
 
   const currentMonth = urlMonth || new Date().toISOString().slice(0, 7);
-  useEffect(()=>{const refresh=(event:Event)=>{const scope=(event as CustomEvent).detail?.scope;if(clinicalRefreshMatches(scope,selectedOfficeId,currentMonth,childId))refreshClinical.current();};window.addEventListener('clinical-refresh',refresh);return()=>window.removeEventListener('clinical-refresh',refresh);},[selectedOfficeId,childId,currentMonth]);
+  useEffect(()=>{const refresh=(event:Event)=>{const detail=(event as CustomEvent).detail;if(detail?.requestId&&Object.values(draftState.current).some(draft=>draft.requestId===detail.requestId))return;if(clinicalRefreshMatches(detail?.scope,selectedOfficeId,currentMonth,childId))refreshClinical.current();};window.addEventListener('clinical-refresh',refresh);return()=>window.removeEventListener('clinical-refresh',refresh);},[selectedOfficeId,childId,currentMonth]);
 
   const [monthCompletion,setMonthCompletion]=useState<{scope:string;completed:boolean;printed?:boolean}|null>(null);
   const [savingCompletion,setSavingCompletion]=useState(false),[completionError,setCompletionError]=useState('');
@@ -127,6 +129,16 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
       return next.some(row => !row.localKey) ? next.map(row => row.localKey ? row : {...row, localKey: row.id || `draft-${++nextLocalRowKey.current}`}) : next;
     });
   }, []);
+  // This field is deliberately kept out of rows until an explicit save succeeds.
+  type PlanDraft=ManualFutureDraft;
+  const [planDrafts,setPlanDrafts]=useState<Record<string,PlanDraft>>(()=>readManualFutureDrafts(auth.currentUser?.uid||''));
+  const draftState=React.useRef(planDrafts);
+  const putPlanDraft=(key:string,value?:PlanDraft,expected?:PlanDraft)=>{
+    if(!retainManualFutureDraft(key,value,expected))return;
+    const next={...draftState.current};
+    if(value)next[key]=value;else delete next[key];
+    draftState.current=next;setPlanDrafts(next);
+  };
   const saveQueue = React.useRef(createLatestSaveQueue());
   const assignedSaveIds = React.useRef(new Map<string, string>());
   const lastSavedDraft = React.useRef('');
@@ -661,7 +673,6 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       if(Object.keys(metaPatch).length)batch.set(doc(db,PLAN_COL,docId),{childId,month:currentMonth,officeId:selectedOfficeId,...metaPatch},{merge:true});
       const reviewOnly=!!previousDraft?.meta&&supportDraftSignature({...planMeta,reviewNotes:undefined},rows)===supportDraftSignature({...previousDraft.meta,reviewNotes:undefined},previousDraft.rows);
       const externalUpdates=new Map<string,string>();
-      const futureUpdates=new Map<string,string>();
 
       for (let i = 0; i < updatedRows.length; i++) {
         if(reviewOnly)continue;
@@ -695,6 +706,10 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
           updatedAt: serverTimestamp(),
         };
 
+        // This input is sent only by savePlanCell, never by autosave/close.
+        delete payload.content.futurePlan;
+        delete payload.content.futurePlanResolution;
+
         if (!row.id) {
           // Source text shown in a virtual row is not a user edit. The shared
           // gateway receives futurePlan only when this input actually changed.
@@ -713,8 +728,6 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
         }
 
         if(row.id)externalUpdates.set(row.id,safeExternal);
-        const savedId=updatedRows[i].id;
-        if(savedId&&(!baseline||!row.id||row.content.futurePlan!==baseline.content.futurePlan))futureUpdates.set(savedId,row.content.futurePlan||'');
 
       }
 
@@ -737,7 +750,6 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       if(activeScope.current!==scope)return;
       if(activeScope.current===scope)for(const row of updatedRows){const day=supportDateKey(row.date,currentMonth)?.match(/月(\d+)日/)?.[1];if(!day)continue;const identity={officeId:selectedOfficeId,childId:childId!,date:currentMonth+'-'+day.padStart(2,'0')};sharedEditingRevisions.current.set(identity.officeId+'~'+identity.childId+'~'+identity.date,clinicalRuntime.baseRevision(identity));}
       for(const [id,text] of externalUpdates)originalExternal.current.set(id,text);
-      for(const [id,text] of futureUpdates)originalDocumentFutures.current.set(id,text);
       const savedIds = new Map(updatedRows.filter(row => row.localKey && row.id).map(row => [row.localKey!, row.id!]));
       setRows(current => mergeSavedSupportIds(current, savedIds));
       auditBaseline.current = {scope,snapshot:{meta:planMeta,rows:updatedRows}};
@@ -849,9 +861,6 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
           content: {
             ...row.content,
             resultInfo: resultText,
-            futurePlan: row.content.futurePlan?.trim() 
-              ? row.content.futurePlan 
-              : (futurePlans[row.date] || ""),
             isVerified: false
           }
         };
@@ -927,9 +936,69 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
 
   const updateRowContent = (idx: number, field: keyof DailyReport['content'], value: any) => {
     const target=rows[idx],scope=selectedOfficeId+'_'+childId+'_'+currentMonth;
-    if(field==='externalInfo'||!target?.localKey||activeScope.current!==scope)return;
+    if(field==='externalInfo'||field==='futurePlan'||!target?.localKey||activeScope.current!==scope)return;
     setRows(previous=>updateSupportRowContent(previous,target,field,value));
   };
+
+  const planIdentity=(row:DailyReport)=>{
+    const date=treeRequestDates(currentMonth,[row.date])[0],uid=auth.currentUser?.uid;
+    if(!date||!uid||!childId||!selectedOfficeId||row.childId!==childId||row.planMonth!==currentMonth)return null;
+    const identity={officeId:selectedOfficeId,childId,date};
+    return {uid,identity,key:JSON.stringify([uid,selectedOfficeId,childId,date]),scope:selectedOfficeId+'_'+childId+'_'+currentMonth};
+  };
+  const editPlanCell=(row:DailyReport,text:string)=>{
+    const target=planIdentity(row);
+    if(!target||!documentAccess.writable||loadedScope.current!==target.scope||activeScope.current!==target.scope||row.archived)return;
+    const previous=draftState.current[target.key];
+    if(previous?.pending||previous?.requestId)return;
+    const base=previous?.base??(row.content.futurePlan||'');
+    if(text===base){putPlanDraft(target.key);return;}
+    const revision=previous?.revision??sharedEditingRevisions.current.get([target.identity.officeId,target.identity.childId,target.identity.date].join('~'))??0;
+    putPlanDraft(target.key,{text,base,revision,pending:false});
+  };
+  const savePlanCell=async(row:DailyReport)=>{
+    const target=planIdentity(row);
+    if(!target||!documentAccess.writable||activeScope.current!==target.scope||loadedScope.current!==target.scope||row.archived||!officeAttendanceDateKeys.has(supportDateKey(row.date,currentMonth)||''))return;
+    const draft=draftState.current[target.key];
+    if(!draft||draft.pending||draft.requestId)return;
+    putPlanDraft(target.key,{...draft,pending:true,status:'保存中…'});
+    try{
+      const result=await documentAccess.track(clinicalRuntime.saveShared(target.identity,{futurePlan:draft.text},draft.revision,async (tx:Parameters<typeof documentAccess.verify>[0])=>{
+        if(activeScope.current!==target.scope||auth.currentUser?.uid!==target.uid)throw new Error('表示中の児童・月、またはログインが変わりました。');
+        await documentAccess.verify(tx);
+      },[],{futurePlan:draft.base}));
+      if(!Array.isArray(result)||!result.some((value:{scope:{officeId:string;childId:string;date:string};fields:{futurePlan?:string}})=>value.scope.officeId===target.identity.officeId&&value.scope.childId===target.identity.childId&&value.scope.date===target.identity.date&&value.fields.futurePlan===draft.text))throw new Error('保存結果を確認できませんでした。');
+      putPlanDraft(target.key,undefined,draft);
+      if(activeScope.current===target.scope){
+        invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);
+        deferredTree.current.clear();
+        const saved=result.find((value:{scope:{officeId:string;childId:string;date:string}})=>value.scope.officeId===target.identity.officeId&&value.scope.childId===target.identity.childId&&value.scope.date===target.identity.date);
+        refreshSharedView.current({identity:target.identity,text:draft.text,revision:saved.revision});
+      }
+    }catch(error){
+      const e=error as {details?:{requestId?:string}};
+      putPlanDraft(target.key,{...draft,pending:false,requestId:e.details?.requestId,status:e.details?.requestId?'保存待ち':'保存できませんでした。入力は残っています。'},draft);
+    }
+  };
+  useEffect(()=>{
+    const settle=(event:Event)=>{
+      const requestId=(event as CustomEvent).detail?.requestId;
+      if(!requestId)return;
+      for(const [key,value] of Object.entries(draftState.current))if(value.requestId===requestId){
+        const [,officeId,childId,date]=JSON.parse(key),identity={officeId,childId,date};
+        const saved=clinicalRuntime.record(identity);
+        putPlanDraft(key);
+        if(saved)refreshSharedView.current({identity,text:saved.fields.futurePlan||'',revision:saved.revision});
+      }
+    };
+    const migrate=(event:Event)=>{
+      const {previousId,requestId}=(event as CustomEvent).detail??{};
+      if(!previousId||!requestId)return;
+      for(const [key,value] of Object.entries(draftState.current))if(value.requestId===previousId)putPlanDraft(key,{...value,requestId});
+    };
+    window.addEventListener('clinical-refresh',settle);window.addEventListener('clinical-retry',migrate);
+    return ()=>{window.removeEventListener('clinical-refresh',settle);window.removeEventListener('clinical-retry',migrate);};
+  },[]);
 
   const toggleSupportContent = (rowIdx: number, option: string) => {
     const currentRow = rows[rowIdx];
@@ -964,6 +1033,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
 
   const toggleMonthCompletion=async()=>{
     if(!completionReady||savingCompletion||!planMeta||!childId)return;
+    if(!isMonthCompleted&&rows.some(row=>{const target=planIdentity(row);return target&&draftState.current[target.key];})){setCompletionError('未保存の「今後の予定」があります。各日の保存ボタンを押してください。');return;}
     const scope=completionScope,next=!isMonthCompleted;
     setSavingCompletion(true);setCompletionError('');
     try{
@@ -1279,9 +1349,21 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
 
 
   refreshClinical.current=()=>{void fetchData();};
-  const refreshSharedView=React.useRef<()=>void>(()=>{});
-  refreshSharedView.current=()=>{
+  const refreshSharedView=React.useRef<(savedPlan?:{identity:{officeId:string;childId:string;date:string};text:string;revision:number})=>void>(()=>{});
+  refreshSharedView.current=(savedPlan)=>{
     const scope=activeScope.current;
+    if(savedPlan){
+      const identity=savedPlan.identity,date=supportDateKey(identity.date,currentMonth);
+      if(identity.officeId!==selectedOfficeId||identity.childId!==childId||!date||loadedScope.current!==scope)return;
+      const newest=clinicalRuntime.record(identity),text=newest&&newest.revision>savedPlan.revision?newest.fields.futurePlan||'':savedPlan.text;
+      const wasClean=lastSavedDraft.current===scope+':'+supportDraftSignature(planMeta,rows);
+      const next=rows.map(row=>supportDateKey(row.date,currentMonth)===date?{...row,content:{...row.content,futurePlan:text}}:row);
+      if(auditBaseline.current?.scope===scope)auditBaseline.current={...auditBaseline.current,snapshot:{...auditBaseline.current.snapshot,rows:auditBaseline.current.snapshot.rows.map(row=>supportDateKey(row.date,currentMonth)===date?{...row,content:{...row.content,futurePlan:text}}:row)}};
+      for(const row of next)if(row.id&&supportDateKey(row.date,currentMonth)===date)originalDocumentFutures.current.set(row.id,text);
+      sharedEditingRevisions.current.set(identity.officeId+'~'+identity.childId+'~'+identity.date,Math.max(savedPlan.revision,newest?.revision||0));
+      if(wasClean)lastSavedDraft.current=scope+':'+supportDraftSignature(planMeta,next);
+      setRows(next);return;
+    }
     if(isLoading||saveStatus==='saving'||saveStatus==='error'||loadedScope.current!==scope||lastSavedDraft.current!==scope+':'+supportDraftSignature(planMeta,rows))return;
     let changed=false;
     const next=rows.map(row=>{
@@ -1369,6 +1451,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
 
   return (
     <DocumentReviewProvider key={selectedOfficeId+'_'+childId+'_'+currentMonth} notes={planMeta.reviewNotes} canReview={account.taskRole==='manager'&&documentAccess.writable} beforeReview={async()=>{const scope=activeScope.current;await handleSave();if(activeScope.current!==scope||lastSavedDraft.current!==scope+':'+latestDraft.current.signature)throw new Error('入力内容を保存してから添削してください。');}} onChange={notes=>{if(account.taskRole!=='manager'||!documentAccess.writable)return;setPlanMeta(previous=>previous?{...previous,reviewNotes:notes}:previous);}}>
+      <UnsavedFuturePlanGuard when={hasManualFutureDrafts(planDrafts,auth.currentUser?.uid||'',selectedOfficeId,childId||'',currentMonth)}/>
     <div id="support-impl-print" className="max-w-[1400px] mx-auto flex flex-col gap-8 print:gap-4 pb-20 print:pb-0 animate-fade-in">
       {sharedFutureTasks.error&&<div role="alert" className="print:hidden flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">{sharedFutureTasks.error}<button type="button" onClick={sharedFutureTasks.retry} className="min-h-10 rounded-xl border border-amber-200 bg-white px-3">再試行</button></div>}
       {rows.some(row => needsNewsletterReview(row, newsletters)) && <details className="order-first rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950 print:hidden">
@@ -1459,7 +1542,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
       />}
 
 
-      <FuturePlanConflictNotice onRefresh={async()=>{const signature=activeScope.current+':'+supportDraftSignature(planMeta,rows);await handleSave();if(lastSavedDraft.current!==signature)throw new Error('入力内容の保存を確認できませんでした。');await fetchData();invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);deferredTree.current.clear();await readTreeSources();}} onResolve={chooseFuturePlan} writable={documentAccess.writable} scope={selectedOfficeId+':'+currentMonth+':'+childId} ready={!isLoading&&loadedScope.current===activeScope.current} conflicts={[...futurePlanConflicts(futurePlanComparisonRows(rows,auditBaseline.current?.snapshot.rows||[],originalDocumentFutures.current),legacySources(futurePlans),{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth}),...treeCommunicationConflicts(rows.map(row=>({date:row.date,content:{externalInfo:row.id?originalExternal.current.get(row.id)||'':''}})),legacySources(newsletters),{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth})]}/>
+      <FuturePlanConflictNotice onRefresh={async()=>{const signature=activeScope.current+':'+supportDraftSignature(planMeta,rows);await handleSave();if(lastSavedDraft.current!==signature)throw new Error('入力内容の保存を確認できませんでした。');await fetchData();invalidateMonthlyTreeCommunications(selectedOfficeId,currentMonth,childId);deferredTree.current.clear();await readTreeSources();}} onResolve={chooseFuturePlan} writable={documentAccess.writable} scope={selectedOfficeId+':'+currentMonth+':'+childId} ready={!isLoading&&loadedScope.current===activeScope.current} conflicts={[...treeCommunicationConflicts(rows.map(row=>({date:row.date,content:{externalInfo:row.id?originalExternal.current.get(row.id)||'':''}})),legacySources(newsletters),{officeId:selectedOfficeId,childId:childId!,childName:selectedChild.fullName,month:currentMonth})]}/>
       <TreeDateCheck ref={treeDateCheck} scope={selectedOfficeId+':'+childId+':'+currentMonth} onCheck={async()=>{const fresh=await readTreeSources();return checkTreeDates(rows,fresh.texts,sourceReports.current.records,fresh.records,{childId:childId!,officeId:selectedOfficeId,month:currentMonth,child:selectedChild});}}/>
       <DocumentReviewToolbar/>
       {workflowNavigationError&&<p role="alert" className="text-sm text-amber-700 print:hidden">{workflowNavigationError}</p>}
@@ -1707,8 +1790,10 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
               </div>
             </div>
             <div className="block md:table-row-group print:table-row-group">
-              {rows.map((row, idx) => (
-                <SupportImplementationRow
+              {rows.map((row, idx) => {
+                const target=planIdentity(row);
+                const draft=target?planDrafts[target.key]:undefined;
+                return <SupportImplementationRow
                   key={row.localKey}
                   row={row}
                   supportGoals={getTargetGoalsText()}
@@ -1720,6 +1805,7 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
                   updateRowDate={updateRowDate}
                   toggleSupportContent={toggleSupportContent}
                   updateRowContent={updateRowContent}
+                  planCell={{text:draft?.text??row.content.futurePlan??'',status:draft?.status||(draft?'未保存':undefined),disabled:!documentAccess.writable||row.archived||!!draft?.pending||!!draft?.requestId,canSave:!!draft&&!draft.pending&&!draft.requestId&&officeAttendanceDateKeys.has(supportDateKey(row.date,currentMonth)||''),onChange:text=>editPlanCell(row,text),onSave:()=>void savePlanCell(row)}}
                   handleSyncFromNewsletter={handleSyncFromNewsletter}
                   onDeleteRow={idx=>setDeleteTarget({scope:selectedOfficeId+'_'+childId+'_'+currentMonth,row:rows[idx]})}
                   archiveRow={archiveRow}
@@ -1727,8 +1813,8 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
                   onGetNewsletter={readRowNewsletter}
                   onSingleAiConvert={handleSingleAiConvert}
                   isRecentlyImported={recentlyImportedDates.has(row.date)}
-                />
-              ))}
+                />;
+              })}
             </div>
           </div>
         </div>

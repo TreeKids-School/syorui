@@ -37,9 +37,9 @@ assert.equal(operations.find(op=>op.ref==='daily_reports/report').payload['conte
 operations.length=0;
 contextVm.rows=[{...row,content:{...row.content,futurePlan:'書類で更新した予定'}}];
 await vm.runInNewContext(script,contextVm);
-assert.equal(operations.find(op=>op.ref==='daily_reports/report').payload['content.futurePlan'],'書類で更新した予定');
+assert.equal(operations.find(op=>op.ref==='daily_reports/report').payload['content.futurePlan'],undefined);
 assert.ok(operations.every(op=>op.ref.startsWith('supportPlans/')||op.ref.startsWith('daily_reports/')));
-assert.equal(contextVm.originalDocumentFutures.current.get('report'),'書類で更新した予定');
+assert.equal(contextVm.originalDocumentFutures.current.get('report'),undefined);
 // 古い履歴に通信や予定があっても、復元・やり直しは共有元へ触らない。
 operations.length=0;
 const history=load('src/lib/importHistory.ts',{'firebase/firestore':{doc:(_db,...parts)=>parts.join('/'),serverTimestamp:()=> 'server-time'},'./firebase':{db:{}}});

@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+const ts=createRequire(import.meta.url)('typescript'),exports={};
+new Function('exports',ts.transpileModule(fs.readFileSync('src/lib/manualFutureDraftStore.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports);
+const {retainManualFutureDraft:put,readManualFutureDrafts:read,settleManualFutureDraft:settle,migrateManualFutureDraft:migrate}=exports;
+const key=JSON.stringify(['alice','office-a','child-a','2026-12-01']),other=JSON.stringify(['alice','office-b','child-a','2026-12-01']);
+const first={text:'入力した予定',base:'',revision:0,pending:false};
+put(key,first);put(other,{...first,text:'別事業所'});put(JSON.stringify(['bob','office-a','child-a','2026-12-01']),first);
+assert.equal(Object.keys(read('alice')).length,2);assert.equal(Object.keys(read('bob')).length,1);
+const copy=read('alice');copy[key].text='コピーの変更';assert.equal(read('alice')[key].text,first.text);
+const newer={...first,text:'画面切替後に追記'};put(key,newer);assert.equal(put(key,undefined,first),false);assert.equal(read('alice')[key].text,newer.text);
+put(key,{...newer,requestId:'old',status:'保存待ち'});migrate('old','new');assert.equal(read('alice')[key].requestId,'new');assert.equal(read('alice')[key].status,'保存待ち');settle('old');assert.ok(read('alice')[key]);settle('new');assert.equal(read('alice')[key],undefined);assert.equal(read('alice')[other].text,'別事業所');
+console.log('PASS: session drafts survive remount, isolate accounts/scopes, preserve newer edits after late saves and retain/settle only the matching conflict');

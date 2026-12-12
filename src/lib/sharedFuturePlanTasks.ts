@@ -1,6 +1,6 @@
 import {supportDateKey} from './supportOfficeAttendance';
 
-/** 本文を含めず、担当児童の採用日ごとの入力要否だけをアプリ間で共有する。 */
+/** 本文を含めず、緑枠の日のうち◎未入力の日を担当タスクとして共有する。採用数の完了実績とは別に扱う。 */
 export interface FuturePlanTaskScope {
   officeId:string;
   childId:string;

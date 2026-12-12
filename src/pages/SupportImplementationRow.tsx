@@ -18,7 +18,7 @@ import type { DailyReport } from '../types/supportPlan';
 export const SupportImplementationRow = React.memo(({ 
   row, idx, supportGoals, isNewsletterCollapsed, isEditingDate, onEditDate, onFinishEditDate,
   updateRowDate, toggleSupportContent, updateRowContent, handleSyncFromNewsletter, archiveRow, onDeleteRow, newsletters, onGetNewsletter,
-  isSelectionMode, isSelected, onToggleSelect, isRecentlyImported
+  isSelectionMode, isSelected, onToggleSelect, isRecentlyImported, planCell
 }: {
   row: DailyReport;
   supportGoals: string;
@@ -40,6 +40,7 @@ export const SupportImplementationRow = React.memo(({
   onToggleSelect?: () => void;
   onSingleAiConvert: (idx: number) => void;
   isRecentlyImported?: boolean;
+  planCell?: {text:string;status?:string;disabled:boolean;canSave:boolean;onChange:(text:string)=>void;onSave:()=>void};
 }) => {
   const [dateMonth,setDateMonth]=useState('');
   const [dateDay,setDateDay]=useState('');
@@ -337,19 +338,19 @@ export const SupportImplementationRow = React.memo(({
         <div className="p-4 md:p-1">
           <ReviewTextArea reviewField={'days:'+(row.id||row.localKey||row.date)+':futurePlan'}
             autoSize
-            className="w-full text-sm md:text-sm min-h-[60px] md:min-h-[80px] outline-none bg-transparent resize-none print:hidden pb-10 overflow-y-hidden leading-relaxed"
+            className="w-full text-sm md:text-sm min-h-[60px] md:min-h-[80px] outline-none bg-transparent resize-none print:hidden pb-14 overflow-y-hidden leading-relaxed"
             style={{ touchAction: 'pan-y' }}
-            value={row.content.futurePlan}
-            placeholder="今後の予定を入力してください..."
+            value={planCell?.text??row.content.futurePlan}
+            placeholder="今後の予定を入力し、右下の保存を押してください"
             onWheel={handleTextAreaWheel}
-            onChange={e => updateRowContent(idx, 'futurePlan', e.target.value)}
+            readOnly={planCell?.disabled??true}
+            onChange={e => planCell?.onChange(e.target.value)}
           />
-          <div className={`absolute bottom-3 right-4 md:bottom-1 md:right-2 text-[10px] md:text-[8px] font-bold transition-all duration-200 print:hidden pointer-events-none
-            ${(row.content.futurePlan?.length || 0) > 80
-              ? 'text-red-500 opacity-100'
-              : 'text-slate-400 opacity-0 group-focus-within/plan:opacity-100'}`}>
-            {(row.content.futurePlan?.length || 0)}/80
-          </div>
+          {planCell&&<div className="absolute bottom-2 right-2 flex flex-wrap items-center justify-end gap-2 print:hidden">
+            {planCell.status&&<span role="status" className="text-xs text-slate-600">{planCell.status}</span>}
+            <span className={`text-xs ${planCell.text.length>80?'text-rose-600':'text-slate-500'}`}>{planCell.text.length}/80</span>
+            <button type="button" aria-label={`${row.date}の今後の予定を保存`} className="min-h-9 rounded-lg bg-primary px-3 text-xs font-semibold text-white disabled:opacity-40" disabled={planCell.disabled||!planCell.canSave} onClick={planCell.onSave}>保存</button>
+          </div>}
           <div className="hidden print:block print:text-[18px] print:leading-snug whitespace-pre-wrap break-words">{row.content.futurePlan}</div>
         </div>
       </div>

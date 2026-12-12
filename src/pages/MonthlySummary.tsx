@@ -1826,9 +1826,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                     const targetCount = Math.min(6, stat?.requiredDays ?? 0);
                     const selectedCount = (child.id && selectedDaysMap[child.id]) 
                       ? Array.from(selectedDaysMap[child.id]).filter(day => {
-                          const dateKey = `${monthNum}月${day}日`;
-                          const att = mergedData.attendance[child.id!]?.[dateKey];
-                          return !!(att && att.officeId === selectedOfficeId && !att.isAbsent && !att.isWaitlist);
+                          const cell = getCellDetails(child.id!, day);
+                          return cell.isAdopted && cell.hasFuture;
                         }).length
                       : 0;
                     const isMatch = targetCount > 0 && selectedCount === targetCount;
@@ -1844,7 +1843,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                         }`}
                         data-print-background="#ffffff"
                         style={{ top: countRowTop(countRowLabels.length), height: '30px', backgroundColor: isColHovered ? '#fef3c7' : '#ffffff' }}
-                        title={`${child.fullName} の正式採用選択数: ${selectedCount}日 / 目標: ${targetCount}日 (最大6日)`}
+                        title={`${child.fullName} の採用数（緑枠かつ◎）: ${selectedCount}日 / 目標: ${targetCount}日 (最大6日)`}
                         onMouseEnter={() => isFocusHighlightEnabled && setHoveredColChildId(child.id || null)}
                         onMouseLeave={() => isFocusHighlightEnabled && setHoveredColChildId(null)}
                       >
