@@ -2,6 +2,12 @@ import {supportDateKey} from './supportOfficeAttendance';
 export type FuturePlanConflict={id:string;officeId:string;childId:string;childName:string;month:string;date:string;documentPlan:string;journalPlan:string;field?:'treeCommunication'};
 export type FuturePlanResolution={source:'document'|'journal';documentPlan:string;journalPlan:string};
 const normalized=(value:unknown)=>typeof value==='string'?value.replace(/\r\n?/g,'\n').trim():'';
+/** 通知の比較だけで使用する。保存する本文や保存時の版チェックは変更しない。 */
+export const sameConflictText=(left:unknown,right:unknown)=>{
+  const key=(value:unknown)=>normalized(value).normalize('NFC').replace(/[\u200b\ufeff\u00ad]/gu,'')
+    .replace(/\s+/gu,(space,offset,text)=>/[\p{Script=Latin}\p{N}]/u.test(text[offset-1]||'')&&/[\p{Script=Latin}\p{N}]/u.test(text[offset+space.length]||'')?' ':'');
+  return key(left)===key(right);
+};
 type PlanRow={date:unknown;id?:string;localKey?:string;content:{futurePlan?:string;futurePlanResolution?:FuturePlanResolution}};
 /** 表示用に補完した日誌の予定を、入力済みの書類側の予定と取り違えない。 */
 export function futurePlanComparisonRows(rows:PlanRow[],baseline:PlanRow[],saved:Map<string,string>){
@@ -15,7 +21,7 @@ export function futurePlanConflicts(rows:{date:unknown;content?:{futurePlan?:str
   const result=new Map<string,FuturePlanConflict>();
   for(const row of rows){const date=supportDateKey(row.date,context.month);if(!date)continue;
     const documentPlan=normalized(row.content?.futurePlan),journalPlan=normalized(sources[date]);
-    if(!documentPlan||!journalPlan||documentPlan===journalPlan)continue;
+    if(sameConflictText(documentPlan,'')||sameConflictText(journalPlan,'')||sameConflictText(documentPlan,journalPlan))continue;
     const id=[context.officeId,context.childId,context.month,date].join(':');
     if(!result.has(id))result.set(id,{...context,id,date,documentPlan,journalPlan});
   }

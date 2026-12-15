@@ -6,7 +6,7 @@ import {useFuturePlanTaskSharing} from '../hooks/useFuturePlanTaskSharing';
 import {futurePlanTaskScope} from '../lib/sharedFuturePlanTasks';
 import {getSynchronizedDocs} from '../lib/synchronizedQuery';
 import {resolveSummaryMonth,readSummaryMonth,rememberSummaryMonth} from '../lib/summaryMonthNavigation';
-import {futurePlanConflicts,treeCommunicationConflicts} from '../lib/futurePlanConflicts';
+import {futurePlanConflicts,treeCommunicationConflicts,legacySourcePlans} from '../lib/futurePlanConflicts';
 import {groupSupportDailyRecords} from '../lib/supportDailyRecords';
 import {officeAttendanceDates} from '../lib/supportOfficeAttendance';
 import {collectOfficeFuturePlans} from '../lib/supportFuturePlans';
@@ -1676,7 +1676,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       {orderPreferenceError&&<p role="alert" className="rounded-xl bg-rose-50 px-4 py-2 text-sm text-rose-700">{orderPreferenceError}</p>}
       {adoptionSaveError && <p role="alert" className="rounded-xl bg-rose-50 px-4 py-2 text-xs text-rose-700">{adoptionSaveError}</p>}
 
-      <FuturePlanConflictNotice scope={selectedOfficeId+':'+currentMonth+':all'} ready={!isLoading&&!monthlyReadError} conflicts={childrenData.flatMap(child=>child.id?[...futurePlanConflicts(Object.values(mergedData.dailyReports[child.id]||{}).flatMap((report:any)=>report.sourceRecords||[report]),mergedData.treeCommFutures[child.id]||{},{officeId:selectedOfficeId,childId:child.id,childName:child.fullName,month:currentMonth}),...treeCommunicationConflicts(Object.values(mergedData.dailyReports[child.id]||{}).flatMap((report:any)=>report.sourceRecords||[report]),mergedData.treeCommTexts[child.id]||{},{officeId:selectedOfficeId,childId:child.id,childName:child.fullName,month:currentMonth})]:[])}/>
+      <FuturePlanConflictNotice scope={selectedOfficeId+':'+currentMonth+':all'} ready={!isLoading&&!monthlyReadError} conflicts={childrenData.flatMap(child=>child.id?[...futurePlanConflicts(Object.values(mergedData.dailyReports[child.id]||{}).flatMap((report:any)=>report.sourceRecords||[report]),legacySourcePlans(mergedData.treeCommFutures[child.id]||{},currentMonth,date=>!!clinicalRuntime.record({officeId:selectedOfficeId,childId:child.id!,date})),{officeId:selectedOfficeId,childId:child.id,childName:child.fullName,month:currentMonth}),...treeCommunicationConflicts(Object.values(mergedData.dailyReports[child.id]||{}).flatMap((report:any)=>report.sourceRecords||[report]),legacySourcePlans(mergedData.treeCommTexts[child.id]||{},currentMonth,date=>!!clinicalRuntime.record({officeId:selectedOfficeId,childId:child.id!,date})),{officeId:selectedOfficeId,childId:child.id,childName:child.fullName,month:currentMonth})]:[])}/>
       {/* 列幅を保ち、収まらない場合は表の中で横スクロール */}
       <div className="flex-1 min-h-0 bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden flex flex-col">
         {staffAssignmentLoadError&&<p role="alert" className="px-3 py-2 text-xs text-rose-600">{staffAssignmentLoadError}<button type="button" onClick={()=>setStaffAssignmentReload(value=>value+1)} className="ml-3 min-h-10 rounded-xl border px-3">担当を再読み込み</button></p>}

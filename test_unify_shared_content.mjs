@@ -4,7 +4,7 @@ const require=createRequire(import.meta.url),ts=require('typescript');
 const exports={},calls=[];let permitted=true,updated=false;
 const doc=(_db,...parts)=>parts.join('/');
 const runtime={record:()=>({fields:{body:'書類の通信',futurePlan:'書類の予定'}}),baseRevision:()=>7,saveShared:async(scope,patch,revision,verify,relatedOperations)=>{await verify({get:async()=>({data:()=>({officeId:'office',childId:'child',date:'2026-12-03'})})});calls.push({scope,patch,revision,relatedOperations});updated=true;}};
-new Function('exports','require',ts.transpileModule(fs.readFileSync('src/lib/unifyFuturePlan.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>id==='./clinicalFirestore'?{doc,clinicalRuntime:runtime}:id==='./firebase'?{db:{}}:id==='./supportOfficeAttendance'?{supportDateKey:()=> '12月3日'}:require(id));
+new Function('exports','require',ts.transpileModule(fs.readFileSync('src/lib/unifyFuturePlan.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>id==='./clinicalFirestore'?{doc,clinicalRuntime:runtime}:id==='./firebase'?{db:{}}:id==='./futurePlanConflicts'?{sameConflictText:(left,right)=>left===right}:id==='./supportOfficeAttendance'?{supportDateKey:()=> '12月3日'}:require(id));
 const conflict={officeId:'office',childId:'child',month:'2026-12',date:'12月3日',documentPlan:'書類の予定',journalPlan:'日誌の予定'};
 const verify=async()=>{if(!permitted)throw Error('lease lost');};
 await exports.unifyFuturePlan(conflict,'journal',{id:'child'},[{id:'row',expected:'書類の予定'}],verify,tx=>tx.set('audit/choice',{field:'予定'}));

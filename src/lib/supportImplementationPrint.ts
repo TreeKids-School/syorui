@@ -70,7 +70,7 @@ export function supportPrintHtml(document: SupportPrintDocument, rows: SupportPr
     header {overflow:hidden;}
     h1 {font-size:16pt;text-align:center;margin:0 0 1mm;line-height:1.3;}
     .office {font-size:10pt;line-height:1.2;text-align:center;}
-    .identity {font-size:14pt;line-height:1.2;margin-top:1.5mm;}
+    .identity {font-size:14pt;line-height:1.2;margin-top:1.5mm;text-align:right;}
     .goals {display:grid;grid-template-columns:17mm minmax(0,1fr);border:1px solid #333;overflow:hidden;}
     .goal-label {font-size:9pt;text-align:center;padding:2mm 1mm;background:#f1f5f9;border-right:1px solid #333;}
     .print-cell {position:relative;min-height:0;min-width:0;overflow:hidden;background:white;}
