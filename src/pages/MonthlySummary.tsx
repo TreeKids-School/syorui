@@ -22,6 +22,7 @@ import {loadCopySupportGoals} from '../lib/loadCopySupportGoals';
 import {childGoalTreeSource} from '../lib/treeCommunicationCopy';
 import {adoptedTreeCommunications} from '../lib/adoptedTreeCommunications';
 import {implementationCompletionPath,completedImplementationChildren} from '../lib/implementationCompletion';
+import {getMonitoringPlans} from '../lib/monitoringPlans';
 import {registeredImplementationChildren} from '../lib/registeredImplementationPlans';
 import {OfficeNavigationContext} from '../components/OfficeNavigationContext';
 import {useIsMobile} from '../hooks/useIsMobile';
@@ -642,10 +643,11 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       const [dailySnap,completionSnap,planSnap]=await Promise.all([
         measureRead('実施状況・当月の日報',readDocs('daily_reports',dailyQuery)),
         measureRead('実施状況・当月の完了状態',readDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth)))),
-        readMeter.measure('支援実施計画の登録状態',getSynchronizedDocs(readScope+':supportPlans',query(collection(db,'supportPlans'),where('month','==',currentMonth)))),
+        getMonitoringPlans(selectedOfficeId),
       ]);
       if(adoptionScope.current===readScope)setCompletedChildren({scope:readScope,ids:completedImplementationChildren(completionSnap.exists()?completionSnap.data():null)});
-      if(adoptionScope.current===readScope)setRegisteredChildren({scope:readScope,ids:registeredImplementationChildren(planSnap.docs.map(record=>({id:record.id,data:record.data()})),childrenData,selectedOfficeId,currentMonth)});
+      readMeter.skip('有効な本案（通知の取得結果を共有）');
+      if(adoptionScope.current===readScope)setRegisteredChildren({scope:readScope,ids:registeredImplementationChildren(planSnap.map(record=>({id:record.id,data:{...record,status:'final'}})),childrenData,selectedOfficeId,currentMonth)});
       
       const reportsGrouped: Record<string, Record<string, any>> = {};
       const dailyRecords=dailySnap.docs.map(record=>({id:record.id,data:record.data()}));
@@ -1735,7 +1737,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                         onMouseEnter={() => isFocusHighlightEnabled && setHoveredColChildId(child.id || null)}
                         onMouseLeave={() => isFocusHighlightEnabled && setHoveredColChildId(null)}
                       >
-                        {!isLoading&&registeredChildren.scope===selectedOfficeId+'_'+currentMonth&&!registeredChildren.ids.has(child.id!)?<span role="img" aria-label={`${year}年${month}月の専門的支援実施計画は未登録`} title={`${year}年${month}月の専門的支援実施計画が未登録です`} data-print-exclude className="mx-auto mb-1 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-sm font-bold leading-none text-white print:hidden">!</span>:completedChildren.scope===selectedOfficeId+'_'+currentMonth&&completedChildren.ids.has(child.id!)&&<span role="img" aria-label={`${year}年${month}月の専門的支援実施計画は完了`} title={`${year}年${month}月の専門的支援実施計画は完了`} data-print-exclude className="mx-auto mb-1 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white print:hidden"><Check size={14} strokeWidth={3}/></span>}
+                        {!isLoading&&registeredChildren.scope===selectedOfficeId+'_'+currentMonth&&!registeredChildren.ids.has(child.id!)?<span role="img" aria-label={`${year}年${month}月に有効な個別支援計画書の本案がありません`} title={`${year}年${month}月に有効な個別支援計画書の本案がありません`} data-print-exclude className="mx-auto mb-1 flex h-5 w-5 items-center justify-center rounded-full bg-rose-600 text-sm font-bold leading-none text-white print:hidden">!</span>:completedChildren.scope===selectedOfficeId+'_'+currentMonth&&completedChildren.ids.has(child.id!)&&<span role="img" aria-label={`${year}年${month}月の専門的支援実施計画は完了`} title={`${year}年${month}月の専門的支援実施計画は完了`} data-print-exclude className="mx-auto mb-1 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white print:hidden"><Check size={14} strokeWidth={3}/></span>}
                         <div 
                           className={`inline-block text-xs font-bold leading-none transition-colors duration-150 ${
                             isColHovered ? 'text-blue-950 font-black scale-105' : 'text-slate-700'

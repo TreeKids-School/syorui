@@ -1,16 +1,10 @@
-import {excelExportOfficePriority} from './excelExportOfficeScope';
+import {isSupportPlanMonthActive} from './supportGoalPlan';
 
-/** Presence of a saved monthly plan, not diary attendance or a virtual editor row. */
+/** 有効な本案の存在を判定する。当月のsupportPlansを新たに要求しない。 */
 export function registeredImplementationChildren(records:readonly {id:string;data:Record<string,unknown>}[],children:readonly {id?:string;offices?:string[]}[],officeId:string,month:string){
-  const result=new Set<string>();
-  for(const child of children){
-    if(!child.id)continue;
-    for(const record of records){
-      const data=record.data;
-      if(data.month!==month)continue;
-      if(data.childId?data.childId!==child.id:!([officeId+'_'+child.id+'_'+month,child.id+'_'+month].includes(record.id)))continue;
-      if(excelExportOfficePriority(data,record.id,child,officeId,month)){result.add(child.id);break;}
-    }
-  }
-  return result;
+  const childrenIds=new Set(children.flatMap(child=>child.id?[child.id]:[]));
+  return new Set(records.filter(({data})=>data.officeId===officeId&&data.status==='final'&&!data.archived
+    &&typeof data.childId==='string'&&childrenIds.has(data.childId)
+    &&isSupportPlanMonthActive({startMonth:typeof data.startMonth==='string'?data.startMonth:undefined,createdAt:typeof data.createdAt==='string'?data.createdAt:undefined},month))
+    .map(({data})=>data.childId as string));
 }
