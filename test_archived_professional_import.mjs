@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+import {clinicalFixture} from './shared-records/sharedSaveTestFixture.mjs';
+import {createClinicalRuntime} from './shared-records/clinicalRuntime.mjs';
+const require=createRequire(import.meta.url),ts=require('typescript');
+function load(file,imports){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]||require(id));return exports;}
+const base={officeId:'office',childId:'child',startMonth:'2026-08',status:'final',archived:true,isPrimary:true,longTermGoal:'古い架空の目標',obsoleteField:'以前だけの値'};
+const f=clinicalFixture({'professionalPlans/archived':base,'serviceHoursPlans/hours':{...base,status:undefined,isPrimary:false},'professionalPlans/untouched':{...base,childId:'other-child'}});
+let checks=0,audits=0;const verify=async()=>{checks++;};
+const imports={'./clinicalFirestore':f.sdk,'./firebase':{db:{}},'./readDiagnostics':{measureRead:(_label,request)=>request},'./documentAudit':{auditDocumentWrite:(tx,context,before,after)=>tx.set(f.ref('audit/'+(++audits)),{context,before,after}),appendDocumentAudit:(tx,context,changes)=>tx.set(f.ref('audit/'+(++audits)),{context,changes})}};
+const {saveProfessionalPlanImport:save}=load('src/lib/saveProfessionalPlanImport.ts',imports);
+const targets=[{collection:'professionalPlans',id:'archived',data:{officeId:'office',childId:'child',startMonth:'2026-08',status:'final',longTermGoal:'新しい架空の目標'}},{collection:'serviceHoursPlans',id:'hours',data:{officeId:'office',childId:'child',startMonth:'2026-08',weeklyHours:{mon:'14:00'}}}];
+assert.deepEqual(await save(targets,false,verify),{saved:0,skipped:2});assert.equal(f.writes.length,0);assert.equal(checks,1);
+assert.deepEqual(await save(targets,true,verify),{saved:2,skipped:0});
+for(const path of ['professionalPlans/archived','serviceHoursPlans/hours']){assert.equal(f.data.get(path).archived,false);assert.equal(f.data.get(path).obsoleteField,undefined,'overwrite replaces obsolete imported content');}
+assert.equal(f.data.get('professionalPlans/archived').isPrimary,true,'retain main selection');assert.equal(f.data.get('professionalPlans/archived').longTermGoal,'新しい架空の目標');assert.equal(f.data.get('professionalPlans/untouched').archived,true);
+const beforeFailure=f.writes.length;await assert.rejects(save(targets,true,async()=>{throw Error('編集権なし');}),/編集権/);assert.equal(f.writes.length,beforeFailure);
+const {deleteArchivedProfessionalPlans:remove}=load('src/lib/deleteArchivedProfessionalPlans.ts',imports);
+const scope={officeId:'office',childId:'child',month:'2026-08'};
+let selected={collection:'professionalPlans',id:'archived',data:structuredClone(f.data.get('professionalPlans/archived'))};
+await assert.rejects(remove([selected],scope,verify),/変更/);assert.ok(f.data.has('professionalPlans/archived'),'active document cannot be deleted');
+f.data.set('professionalPlans/archived',{...f.data.get('professionalPlans/archived'),archived:true});selected={...selected,data:structuredClone(f.data.get('professionalPlans/archived'))};
+await assert.rejects(remove([selected],{...scope,childId:'other-child'},verify),/変更/);
+await assert.rejects(remove([selected],{...scope,officeId:'other'},verify),/変更/);
+await assert.rejects(remove([selected],{...scope,month:'2026-09'},verify),/変更/);
+f.data.set('professionalPlans/archived',{...selected.data,longTermGoal:'確認後に変更された目標'});
+await assert.rejects(remove([selected],scope,verify),/変更/);assert.ok(f.data.has('professionalPlans/archived'));
+f.data.set('professionalPlans/archived',selected.data);
+await assert.rejects(remove([selected],scope,async()=>{throw Error('編集権なし');}),/編集権/);
+assert.equal(await remove([selected],scope,verify),1);assert.equal(f.data.has('professionalPlans/archived'),false);assert.ok(f.data.has('serviceHoursPlans/hours'));assert.ok(f.data.has('professionalPlans/untouched'));
+assert.ok([...f.data.entries()].some(([path,value])=>path.startsWith('audit/')&&value.context.operation==='アーカイブから削除'));
+const single=fs.readFileSync('src/components/ProfessionalPlanImportModal.tsx','utf8'),bulk=fs.readFileSync('src/components/ProfessionalPlanBulkImportModal.tsx','utf8');
+for(const source of [single,bulk]){assert.ok(source.includes('ProfessionalImportOverwriteConfirm'));assert.ok(source.includes('overwrite&&!confirmed'));assert.ok(source.includes('アーカイブも対象'));}
+const native=clinicalFixture({'professionalPlans/archived':base});
+const runtime=createClinicalRuntime(native.sdk,{db:{},auth:native.auth,app:'documents'});
+const nativeImports={...imports,'./clinicalFirestore':{...native.sdk,runTransaction:(_db,callback)=>runtime.transact(callback)},'./documentAudit':{auditDocumentWrite:()=>{},appendDocumentAudit:()=>{}}};
+const nativeSave=load('src/lib/saveProfessionalPlanImport.ts',nativeImports).saveProfessionalPlanImport;
+await nativeSave([targets[0]],true,verify);assert.equal(native.data.get('professionalPlans/archived').archived,false);
+native.data.set('professionalPlans/archived',{...native.data.get('professionalPlans/archived'),archived:true});
+const nativeDelete=load('src/lib/deleteArchivedProfessionalPlans.ts',nativeImports).deleteArchivedProfessionalPlans;
+await nativeDelete([{collection:'professionalPlans',id:'archived',data:structuredClone(native.data.get('professionalPlans/archived'))}],scope,verify);assert.equal(native.data.has('professionalPlans/archived'),false,'same operations work through shared runtime transactions');
+console.log('PASS: archived skip/overwrite/unarchive for plans and hours, preserved primary, replaced stale fields, edit-lock validation, selected-only deletion, changed/archive/scope guards, atomic audit and both overwrite confirmations');

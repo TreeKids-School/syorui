@@ -1,3 +1,4 @@
+import {ProfessionalImportOverwriteConfirm} from './ProfessionalImportOverwriteConfirm';
 import {professionalVariantSuffix} from '../lib/professionalPlanDraft';
 import {ProfessionalWorkbookReview} from './ProfessionalWorkbookReview';
 import {useRef,useState} from 'react';
@@ -11,6 +12,7 @@ import {DropdownSelect} from './ui/DropdownSelect';
 
 type Entry={path:string;childId:string;periods:Record<string,ParsedPeriodData>;error:string;enabled:boolean;confirmed:boolean;warnings?:string[];result?:string;done?:boolean;workbook?:XLSX.WorkBook;reviewOptions?:ProfessionalImportOptions};
 export function ProfessionalPlanBulkImportModal({childrenData,officeId,officeName,onClose}:{childrenData:Child[];officeId:string;officeName:string;onClose:()=>void}){
+  const [confirmOverwrite,setConfirmOverwrite]=useState(false);
   const [entries,setEntries]=useState<Entry[]>([]),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[overwrite,setOverwrite]=useState(false);
   const [includeSubfolders,setIncludeSubfolders]=useState(false),[excludedSubfolders,setExcludedSubfolders]=useState(0);
   const [reviewIndex,setReviewIndex]=useState<number|null>(null);
@@ -42,8 +44,10 @@ export function ProfessionalPlanBulkImportModal({childrenData,officeId,officeNam
   const hasNumbered=allocated.some(targets=>targets.some(target=>Number(target.data.variantIndex)>0));
   const markMatchedConfirmed=()=>setEntries(previous=>previous.map(entry=>entry.enabled&&!entry.done&&!entry.error&&entry.childId?{...entry,confirmed:true}:entry));
   const goToIssue=()=>{const index=entries.findIndex(entry=>entry.enabled&&!entry.done&&!entry.error&&(!entry.childId||!entry.confirmed));const row=rowElements.current.get(index);row?.scrollIntoView({block:'center',behavior:'smooth'});row?.focus({preventScroll:true});};
-  async function save(){
+  async function save(confirmed=false){
     if(!canSave||busy)return;
+    if(overwrite&&!confirmed){setConfirmOverwrite(true);return;}
+    setConfirmOverwrite(false);
     setBusy(true);setMessage('保存中です。このウィンドウを閉じずにお待ちください。');
     let failed=false;
     for(let i=0;i<entries.length;i++){
@@ -57,6 +61,7 @@ export function ProfessionalPlanBulkImportModal({childrenData,officeId,officeNam
     setBusy(false);setMessage(failed?'一部の保存に失敗しました。保存済みのファイルは再処理せず、失敗分だけ再試行できます。':'選択したファイルの取り込みが完了しました。');
   }
   return <ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4">
+    {confirmOverwrite&&<ProfessionalImportOverwriteConfirm count={keys.size} busy={busy} onCancel={()=>setConfirmOverwrite(false)} onConfirm={()=>void save(true)}/>}
     {reviewIndex!==null&&entries[reviewIndex]?.workbook&&<ProfessionalWorkbookReview key={reviewIndex} workbook={entries[reviewIndex].workbook!} childId={entries[reviewIndex].childId} options={entries[reviewIndex].reviewOptions} onClose={()=>setReviewIndex(null)} onConfirm={(parsed,reviewOptions)=>{update(reviewIndex,{periods:parsed.periods,error:'',enabled:true,confirmed:false,reviewOptions,warnings:parsed.logs.filter(log=>/エラー|警告|推測|フォールバック/.test(log))});setReviewIndex(null);}}/>}
     <section role="dialog" aria-modal="true" aria-labelledby="bulk-plan-title" className="flex max-h-[90dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
       <header className="flex items-center justify-between gap-4 border-b border-slate-200 p-5"><h2 id="bulk-plan-title" className="text-lg font-bold">個別支援計画書の初回一括インポート</h2><button type="button" disabled={busy} onClick={onClose} className="min-h-10 rounded-xl border px-4 text-sm disabled:opacity-50">閉じる</button></header>
@@ -77,7 +82,7 @@ export function ProfessionalPlanBulkImportModal({childrenData,officeId,officeNam
           <td className="p-3">{!entry.error&&<label className="flex items-center gap-2 whitespace-nowrap"><input type="checkbox" checked={entry.confirmed} disabled={busy||entry.done||!entry.childId||!entry.enabled} onChange={e=>update(index,{confirmed:e.target.checked})}/>確認済み</label>}</td>
         </tr>)}</tbody></table></div>}
         {hasNumbered&&<p className="rounded-xl bg-blue-50 p-3 text-sm text-blue-700">同じ開始月の追加書類は（1）、（2）を付けて別々に登録します。</p>}
-        <div className="space-y-2 rounded-xl bg-slate-50 p-4 text-sm"><DropdownSelect label="既存の書類がある場合" showSelectedLabel value={overwrite?'overwrite':'skip'} onChange={value=>{if(!busy)setOverwrite(value==='overwrite');}} options={[{value:'skip',label:'登録しない（既存を保持）'},{value:'overwrite',label:'上書きする'}]}/><p className="text-xs text-slate-500">同じ児童・登録月・案／本案／利用時間の既存書類に適用します。選択していないシートは登録しません。</p></div>
+        <div className="space-y-2 rounded-xl bg-slate-50 p-4 text-sm"><DropdownSelect label="既存の書類がある場合" showSelectedLabel value={overwrite?'overwrite':'skip'} onChange={value=>{if(!busy)setOverwrite(value==='overwrite');}} options={[{value:'skip',label:'登録しない（既存を保持）'},{value:'overwrite',label:'上書き登録する（アーカイブも対象）'}]}/><p className="text-xs text-slate-500">同じ児童・登録月・案／本案／利用時間の既存書類（アーカイブ内も含む）に適用します。選択していないシートは登録しません。</p></div>
       </div>
       <footer className="space-y-3 border-t border-slate-200 p-5 text-sm">
         {!!pending.length&&<div className="flex flex-wrap items-center justify-between gap-3"><span role="status">児童未選択 {unmatched}件／未確認 {unconfirmed}件</span><div className="flex flex-wrap gap-2">{!!(unmatched+unconfirmed)&&<button disabled={busy} type="button" onClick={goToIssue} className="min-h-10 rounded-xl border px-3 text-sm">未完了の行へ</button>}{!!unconfirmed&&<button disabled={busy} type="button" onClick={markMatchedConfirmed} className="min-h-10 rounded-xl border px-3 text-sm">児童が選択済みの {unconfirmed}件を確認済みにする</button>}</div></div>}

@@ -1,3 +1,4 @@
+import {ProfessionalImportOverwriteConfirm} from './ProfessionalImportOverwriteConfirm';
 import {professionalVariantSuffix} from '../lib/professionalPlanDraft';
 import {ProfessionalWorkbookReview} from './ProfessionalWorkbookReview';
 import {DropdownSelect} from './ui/DropdownSelect';
@@ -28,6 +29,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
   const [step, setStep] = useState<'upload' | 'preview'>('upload');
   const [fileName, setFileName] = useState('');
   const [reviewWorkbook,setReviewWorkbook]=useState<XLSX.WorkBook|null>(null);
+  const [confirmOverwrite,setConfirmOverwrite]=useState(false);
   const [overwrite,setOverwrite]=useState(false),[saving,setSaving]=useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -96,7 +98,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
     }));
   };
 
-  const handleExecuteImport = async () => {
+  const handleExecuteImport = async (confirmed=false) => {
     if(saving)return;
     const plans: ProfessionalPlanDoc[] = [];
     const hours: ServiceHoursPlan[] = [];
@@ -113,6 +115,8 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
       return;
     }
 
+    if(overwrite&&!confirmed){setConfirmOverwrite(true);return;}
+    setConfirmOverwrite(false);
     setSaving(true);setError(null);
     try{await onImport(plans,hours,overwrite);resetState();}
     catch(error){setError(error instanceof Error?error.message:'保存に失敗しました。選択内容を保持しています。');}
@@ -120,6 +124,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
   };
 
   const resetState = () => {
+    setConfirmOverwrite(false);
     setOverwrite(false);
     setReviewWorkbook(null);
     setParsedPeriods({});
@@ -149,6 +154,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
 
   return (
     <ViewportModal className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+      {confirmOverwrite&&<ProfessionalImportOverwriteConfirm count={Object.values(parsedPeriods).filter(period=>!period.skipImport).reduce((count,period)=>count+Number(!!period.finalPlan)+Number(!!period.draftPlan)+Number(!!period.serviceHours),0)} busy={saving} onCancel={()=>setConfirmOverwrite(false)} onConfirm={()=>void handleExecuteImport(true)}/>}
       {reviewWorkbook&&<ProfessionalWorkbookReview workbook={reviewWorkbook} childId={childId} onClose={()=>setReviewWorkbook(null)} onConfirm={result=>{setParsedPeriods(result.periods);setDebugLogs(result.logs);setReviewWorkbook(null);setStep('preview');}}/>}
       <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={()=>{if(!saving)onClose();}} />
       
@@ -172,7 +178,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
 
         {/* コンテンツエリア */}
         <div className="flex-1 overflow-y-auto p-8">
-          {step==='preview'&&<div className="mb-4 space-y-3"><DropdownSelect label="既存の書類がある場合" showSelectedLabel value={overwrite?'overwrite':'skip'} onChange={value=>{if(!saving)setOverwrite(value==='overwrite');}} options={[{value:'skip',label:'登録しない（既存を保持）'},{value:'overwrite',label:'上書きする'}]}/><p className="text-sm text-slate-600">選択したシートだけを登録します。同じ児童・登録月・案／本案／利用時間の既存書類には、上で選んだ方法を適用します。</p>{error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}</div>}
+          {step==='preview'&&<div className="mb-4 space-y-3"><DropdownSelect label="既存の書類がある場合" showSelectedLabel value={overwrite?'overwrite':'skip'} onChange={value=>{if(!saving)setOverwrite(value==='overwrite');}} options={[{value:'skip',label:'登録しない（既存を保持）'},{value:'overwrite',label:'上書き登録する（アーカイブも対象）'}]}/><p className="text-sm text-slate-600">選択したシートだけを登録します。同じ児童・登録月・案／本案／利用時間の既存書類（アーカイブ内も含む）には、上で選んだ方法を適用します。</p>{error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}</div>}
           {step === 'upload' && (
             <div className="space-y-6">
               {error && (

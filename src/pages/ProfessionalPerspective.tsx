@@ -1,3 +1,4 @@
+import {deleteArchivedProfessionalPlans} from '../lib/deleteArchivedProfessionalPlans';
 import {draftCopySourceMonth,saveDraftContentCopy,hasProfessionalPlanContent} from '../lib/copyDraftContent';
 import {saveProfessionalPlanImport} from '../lib/saveProfessionalPlanImport';
 import {DocumentReviewProvider,DocumentReviewToolbar,ReviewTextArea} from '../components/DocumentReview';
@@ -26,7 +27,7 @@ import {DropdownPanel} from '../components/ui/DropdownPanel';
 import {menuActionClass} from '../components/ui/menuStyles';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Copy, Plus, Printer, Settings, Download, CheckCircle2, UploadCloud, Archive } from 'lucide-react';
+import { ArrowLeft, Copy, Plus, Printer, Settings, Download, CheckCircle2, UploadCloud, Archive, Trash2 } from 'lucide-react';
 import {
   doc, serverTimestamp, collection, query, where, getDocsFromServer as firestoregetDocs, runTransaction
 } from '../lib/clinicalFirestore';
@@ -243,7 +244,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   const [mobileHeaderSlot,setMobileHeaderSlot]=useState<HTMLElement|null>(null);
   useEffect(()=>{setMobileHeaderSlot(document.getElementById('mobile-summary-header-slot'));},[]);
   const [primaryIndex,setPrimaryIndex]=useState(0),[variantRecords,setVariantRecords]=useState<{id:string;variantIndex?:number;isPrimary?:boolean;archived?:boolean}[]>([]);
-  const [archiveDialog,setArchiveDialog]=useState<{items:{collection:string;id:string;label:string;kind:'final'|'draft'|'hours'}[];selected:string[];archive:boolean}|null>(null),[documentActionError,setDocumentActionError]=useState('');
+  const [archiveDialog,setArchiveDialog]=useState<{items:{collection:string;id:string;label:string;kind:'final'|'draft'|'hours';data:Record<string,any>}[];selected:string[];archive:boolean;delete?:boolean}|null>(null),[documentActionError,setDocumentActionError]=useState('');
   const [archivedMonths,setArchivedMonths]=useState<string[]>([]);
   const explicitVariantScope=React.useRef('');
   const [variantIndex,setVariantIndex]=useState(0),[variantOptions,setVariantOptions]=useState<number[]>([0]);
@@ -398,8 +399,8 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
     }catch(error){setDocumentActionError(error instanceof Error?error.message:'メインの変更に失敗しました。');}
     finally{setIsSaving(false);}
   };
-  const handleToggleArchive=async()=>{
-    if(!childId||isSaving)return;
+  const handleToggleArchive=async(deleting=false)=>{
+    if(!childId||isSaving||deleting&&!showArchived)return;
     setIsSaving(true);setDocumentActionError('');
     try{
       await autoSaver.current!.flushAll();
@@ -407,10 +408,10 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
       const items=snapshots.flatMap((snapshot,index)=>snapshot.docs.flatMap(record=>{
         const value=record.data();if((value.startMonth||value.createdAt?.slice(0,7))!==currentMonth||(value.archived===true)!==showArchived)return [];
         const kind:'hours'|'final'|'draft'=index===1?'hours':value.status as 'final'|'draft';
-        return [{collection:index===1?HOURS_PLAN_COL:PLAN_COL,id:record.id,kind,label:(kind==='hours'?'利用時間':kind==='draft'?'案':'本案')+professionalVariantSuffix(value.variantIndex)}];
+        return [{collection:index===1?HOURS_PLAN_COL:PLAN_COL,id:record.id,kind,data:value,label:(kind==='hours'?'利用時間':kind==='draft'?'案':'本案')+professionalVariantSuffix(value.variantIndex)}];
       }));
       const current=activeTab==='hours'?hoursPlan?.id:plan?.id;
-      setArchiveDialog({items,selected:items.filter(item=>item.id===current).map(item=>item.collection+'/'+item.id),archive:!showArchived});
+      setArchiveDialog({items,selected:items.filter(item=>item.id===current).map(item=>item.collection+'/'+item.id),archive:!showArchived,delete:deleting});
     }catch(error){setDocumentActionError(error instanceof Error?error.message:'書類を取得できませんでした。');}
     finally{setIsSaving(false);}
   };
@@ -419,8 +420,12 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
     setIsSaving(true);setDocumentActionError('');
     try{
       await autoSaver.current!.flushAll();
-      await documentAccess.track(archiveProfessionalVariants(archiveDialog.items.filter(item=>archiveDialog.selected.includes(item.collection+'/'+item.id)),archiveDialog.archive,documentAccess.verify));
-      setArchiveDialog(null);await fetchAvailableMonths();await fetchData();
+      const selected=archiveDialog.items.filter(item=>archiveDialog.selected.includes(item.collection+'/'+item.id));
+      if(archiveDialog.delete){
+        await documentAccess.track(deleteArchivedProfessionalPlans(selected,{officeId:selectedOfficeId,childId:childId!,month:currentMonth},documentAccess.verify));
+        loadedScope.current='';setPlan(null);setHoursPlan(null);
+      }else await documentAccess.track(archiveProfessionalVariants(selected,archiveDialog.archive,documentAccess.verify));
+      setArchiveDialog(null);await fetchAvailableMonths();await fetchData();onReload?.();
     }catch(error){setDocumentActionError(error instanceof Error?error.message:'アーカイブの変更に失敗しました。');}
     finally{setIsSaving(false);}
   };
@@ -435,6 +440,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
     const result=await documentAccess.track(saveProfessionalPlanImport(targets,overwrite,documentAccess.verify));
     setImportMessage('登録 '+result.saved+'件／既存のため登録しなかった書類 '+result.skipped+'件');
     setIsImportOpen(false);
+    if(result.saved>0)setShowArchived(false);
     await fetchAvailableMonths();await fetchData();onReload?.();
   };
 
@@ -582,12 +588,13 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   const [sy, sm, sd] = signDateStr ? signDateStr.split('-') : ['', '', ''];
 
   const mobileActions: Action[] = [
+    ...(showArchived?[{label:'アーカイブから書類を削除',icon:<Trash2 size={18}/>,onClick:()=>void handleToggleArchive(true),disabled:!documentAccess.writable}]:[]),
     {label:'エクスポート',icon:<Download size={18}/>,onClick:()=>setTransferDirection('export')},
     {label:'インポート',icon:<UploadCloud size={18}/>,onClick:()=>setTransferDirection('import')},
     { 
       label: showArchived ? '書類を選んでアーカイブ解除' : '書類を選んでアーカイブ', 
       icon: <Archive size={18} />, 
-      onClick: handleToggleArchive,
+      onClick: ()=>void handleToggleArchive(),
       colorClass: showArchived ? 'bg-amber-600 text-white' : 'bg-slate-600 text-white'
     },
     { 
@@ -724,7 +731,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
       {importMessage&&<p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800 print:hidden">{importMessage}</p>}
       {showArchived&&<div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-5 py-3 text-sm font-semibold text-amber-900 print:hidden"><span className="flex items-center gap-2"><Archive size={18}/>アーカイブ表示中</span><button type="button" onClick={()=>setShowArchived(false)} className="min-h-10 rounded-xl border border-amber-300 bg-white px-3 text-sm">通常表示に戻る</button></div>}
       {documentActionError&&<p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700 print:hidden">{documentActionError}</p>}
-      {archiveDialog&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4"><section role="dialog" aria-modal="true" aria-labelledby="archive-documents-title" className="max-h-[90dvh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"><h2 id="archive-documents-title" className="text-lg font-bold">{currentMonth}：{archiveDialog.archive?'アーカイブする書類':'アーカイブを解除する書類'}</h2><p className="text-sm text-slate-500">選択した書類だけを変更します。</p><div className="space-y-2">{archiveDialog.items.map(item=><label key={item.collection+'/'+item.id} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 text-sm"><input type="checkbox" disabled={isSaving} checked={archiveDialog.selected.includes(item.collection+'/'+item.id)} onChange={event=>setArchiveDialog(previous=>previous?{...previous,selected:event.target.checked?[...previous.selected,item.collection+'/'+item.id]:previous.selected.filter(key=>key!==item.collection+'/'+item.id)}:previous)}/><DocumentIcon type="professional"/>{item.label}</label>)}</div>{!archiveDialog.items.length&&<p className="text-sm text-slate-500">対象の書類がありません。</p>}<div className="space-y-3">{documentActionError&&<p role="alert" className="text-sm text-rose-600">{documentActionError}</p>}<div className="flex justify-end gap-3"><button type="button" disabled={isSaving} onClick={()=>setArchiveDialog(null)} className="min-h-10 rounded-xl border px-4 text-sm">キャンセル</button><button type="button" disabled={isSaving||!archiveDialog.selected.length} onClick={()=>void confirmArchive()} className="min-h-10 rounded-xl bg-primary px-4 text-sm text-white disabled:opacity-40">{isSaving?'変更中…':'選択した'+archiveDialog.selected.length+'件を'+(archiveDialog.archive?'アーカイブ':'解除')}</button></div></div></section></ViewportModal>}
+      {archiveDialog&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4"><section role="dialog" aria-modal="true" aria-labelledby="archive-documents-title" className="max-h-[90dvh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"><h2 id="archive-documents-title" className="text-lg font-bold">{currentMonth}：{archiveDialog.delete?'アーカイブから削除する書類':archiveDialog.archive?'アーカイブする書類':'アーカイブを解除する書類'}</h2><p className="text-sm text-slate-500">{archiveDialog.delete?'選択した書類を削除します。削除後は元に戻せません。本案・案・利用時間を確認して選んでください。':'選択した書類だけを変更します。'}</p><div className="space-y-2">{archiveDialog.items.map(item=><label key={item.collection+'/'+item.id} className="flex min-h-12 items-center gap-3 rounded-xl border border-slate-200 px-4 py-3 text-sm"><input type="checkbox" disabled={isSaving} checked={archiveDialog.selected.includes(item.collection+'/'+item.id)} onChange={event=>setArchiveDialog(previous=>previous?{...previous,selected:event.target.checked?[...previous.selected,item.collection+'/'+item.id]:previous.selected.filter(key=>key!==item.collection+'/'+item.id)}:previous)}/><DocumentIcon type="professional"/>{item.label}</label>)}</div>{!archiveDialog.items.length&&<p className="text-sm text-slate-500">対象の書類がありません。</p>}<div className="space-y-3">{documentActionError&&<p role="alert" className="text-sm text-rose-600">{documentActionError}</p>}<div className="flex justify-end gap-3"><button type="button" disabled={isSaving} onClick={()=>setArchiveDialog(null)} className="min-h-10 rounded-xl border px-4 text-sm">キャンセル</button><button type="button" disabled={isSaving||!archiveDialog.selected.length} onClick={()=>void confirmArchive()} className={'min-h-10 rounded-xl px-4 text-sm text-white disabled:opacity-40 '+(archiveDialog.delete?'bg-rose-600 hover:bg-rose-700':'bg-primary')}>{isSaving?'変更中…':'選択した'+archiveDialog.selected.length+'件を'+(archiveDialog.delete?'削除する':archiveDialog.archive?'アーカイブ':'解除')}</button></div></div></section></ViewportModal>}
 
       {contentCopy&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4"><section role="dialog" aria-modal="true" aria-labelledby="copy-draft-title" className="w-full max-w-md space-y-4 rounded-2xl bg-white p-6 shadow-xl"><h2 id="copy-draft-title" className="text-lg font-bold">{activeTab==='final'?'案から本案へコピー':'先月の案からコピー'}</h2><p className="text-sm text-slate-600">{contentCopy.sourceMonth}の案の支援目標・支援内容などで、表示中の{activeTab==='final'?'本案':'案'}の内容を置き換えます。開始日・作成日・署名は変更しません。</p>{hasProfessionalPlanContent(contentCopy.target)&&<p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">すでに入力済みの内容があります。上書きしてよろしいですか？</p>}<DropdownSelect label="コピー元の案" showSelectedLabel value={contentCopy.selected} options={contentCopy.sources.map(record=>({value:record.id!,label:contentCopy.sourceMonth+' 案'+professionalVariantSuffix(record.variantIndex)+(record.isPrimary?'（メイン）':'')}))} onChange={selected=>{if(!copyingContent)setContentCopy(previous=>previous?{...previous,selected}:previous);}}/>{contentCopyError&&<p role="alert" className="text-sm text-rose-700">{contentCopyError}</p>}<div className="flex justify-end gap-3"><button type="button" disabled={copyingContent} onClick={()=>setContentCopy(null)} className="min-h-10 rounded-xl border px-4 text-sm">キャンセル</button><button type="button" disabled={copyingContent} onClick={()=>void confirmContentCopy()} className="min-h-10 rounded-xl bg-primary px-4 text-sm text-white disabled:opacity-50">{copyingContent?'コピー中…':hasProfessionalPlanContent(contentCopy.target)?'上書きしてコピー':'内容をコピーする'}</button></div></section></ViewportModal>}
       {addMonthOpen&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/50 p-4" onKeyDown={event=>{if(event.key==='Escape'&&!addingMonth)setAddMonthOpen(false);}}>

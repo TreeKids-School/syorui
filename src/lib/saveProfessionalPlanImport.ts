@@ -14,8 +14,10 @@ export async function saveProfessionalPlanImport(targets:ReturnType<typeof planI
     let saved=0,skipped=0;
     targets.forEach((target,n)=>{
       if(snapshots[n].exists()&&!overwrite){skipped++;return;}
-      transaction.set(refs[n],{...target.data,updatedAt:serverTimestamp()},{merge:true});
-      auditDocumentWrite(transaction,{officeId:String(target.data.officeId),book:'professional',childId:String(target.data.childId),month:String(target.data.startMonth),documentId:target.id,operation:'Excelインポート'},snapshots[n].exists()?snapshots[n].data():null,target.data);saved++;
+      const before=snapshots[n].exists()?snapshots[n].data():null;
+      const after={...target.data,archived:false,isPrimary:target.data.isPrimary??before?.isPrimary??false};
+      transaction.set(refs[n],{...after,updatedAt:serverTimestamp()});
+      auditDocumentWrite(transaction,{officeId:String(target.data.officeId),book:'professional',childId:String(target.data.childId),month:String(target.data.startMonth),documentId:target.id,operation:'Excelインポート'},before,after);saved++;
     });
     return {saved,skipped};
   });
