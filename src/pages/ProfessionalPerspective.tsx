@@ -252,6 +252,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   const [exportDocuments,setExportDocuments]=useState<ProfessionalPrintDocument[]|null>(null);
   const [activeTab, setActiveTab] = useState<'final' | 'draft' | 'hours'>(logKind);
   const [plan, setPlan] = useState<ProfessionalPlanDoc | null>(null);
+  const supportRows=Array.isArray(plan?.supportRows)?plan.supportRows:[];
   const [hoursPlan, setHoursPlan] = useState<ServiceHoursPlan | null>(null);
   const [contentCopy,setContentCopy]=useState<{scope:string;sourceMonth:string;sources:(ProfessionalPlanDoc&{officeId:string})[];selected:string;target:ProfessionalPlanDoc}|null>(null);
   const [copyingContent,setCopyingContent]=useState(false),[contentCopyError,setContentCopyError]=useState('');
@@ -451,7 +452,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   const updateRow = (rowId: string, patch: Partial<SupportRow>) =>
     setPlan((prev) =>
       prev
-          ? { ...prev, supportRows: prev.supportRows.map((r) => r.id === rowId ? { ...r, ...patch } : r) }
+          ? { ...prev, supportRows: (Array.isArray(prev.supportRows)?prev.supportRows:[]).map((r) => r.id === rowId ? { ...r, ...patch } : r) }
           : prev
     );
 
@@ -461,7 +462,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
         ? {
             ...prev,
             supportRows: [
-              ...prev.supportRows,
+              ...(Array.isArray(prev.supportRows)?prev.supportRows:[]),
               {
                 id: crypto.randomUUID(),
                 category,
@@ -482,7 +483,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
   const updateDaySchedule = (day: string, patch: Partial<DaySchedule>) => {
     setHoursPlan(prev => {
       if (!prev) return prev;
-      const current = prev.weeklyHours[day] || defaultDaySchedule();
+      const current = prev.weeklyHours?.[day] || defaultDaySchedule();
       const updatedDay = { ...current, ...patch };
 
       const parseMin = (t: string) => {
@@ -940,9 +941,9 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                 </tr>
               </thead>
               <tbody>
-                {plan.supportRows.map((row, idx) => {
-                  const isFirstInCategory = idx === 0 || plan.supportRows[idx - 1].category !== row.category;
-                  const categoryCount = plan.supportRows.filter((r) => r.category === row.category).length;
+                {supportRows.map((row, idx) => {
+                  const isFirstInCategory = idx === 0 || supportRows[idx - 1].category !== row.category;
+                  const categoryCount = supportRows.filter((r) => r.category === row.category).length;
 
                   return (
                     <tr key={row.id} className="align-top">
@@ -973,7 +974,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                           {row.category === '本人支援' && (
                             <div className="border-l border-slate-200 pl-2 flex-shrink-0">
                               <FiveAreaCheckboxes
-                                selected={row.fiveAreas}
+                                selected={Array.isArray(row.fiveAreas)?row.fiveAreas:[]}
                                 onChange={(areas) => updateRow(row.id, { fiveAreas: areas })}
                               />
                             </div>
@@ -1205,7 +1206,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                     利用開始・終了時間
                   </td>
                   {['月', '火', '水', '木', '金', '土', '日'].map(day => {
-                    const sched = hoursPlan.weeklyHours[day] || defaultDaySchedule();
+                    const sched = hoursPlan.weeklyHours?.[day] || defaultDaySchedule();
                     return (
                       <td key={day} style={{ border: '1.5px solid #374151' }} className="p-1 text-center">
                         <div className="flex items-center justify-center gap-0.5">
@@ -1234,7 +1235,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                     合計時間
                   </td>
                   {['月', '火', '水', '木', '金', '土', '日'].map(day => {
-                    const sched = hoursPlan.weeklyHours[day] || defaultDaySchedule();
+                    const sched = hoursPlan.weeklyHours?.[day] || defaultDaySchedule();
                     return (
                       <td key={day} style={{ border: '1.5px solid #374151' }} className="p-2 text-center font-bold text-slate-700 bg-slate-50/30">
                         {sched.startTime || sched.endTime ? formatMinutes(sched.totalMinutes) : ''}
@@ -1253,7 +1254,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                     【支援前】延長支援時間
                   </td>
                   {['月', '火', '水', '木', '金', '土', '日'].map(day => {
-                    const sched = hoursPlan.weeklyHours[day] || defaultDaySchedule();
+                    const sched = hoursPlan.weeklyHours?.[day] || defaultDaySchedule();
                     return (
                       <td key={day} style={{ border: '1.5px solid #374151' }} className="p-1 text-center">
                         <div className="flex items-center justify-center gap-0.5">
@@ -1282,7 +1283,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                     【支援後】延長支援時間
                   </td>
                   {['月', '火', '水', '木', '金', '土', '日'].map(day => {
-                    const sched = hoursPlan.weeklyHours[day] || defaultDaySchedule();
+                    const sched = hoursPlan.weeklyHours?.[day] || defaultDaySchedule();
                     return (
                       <td key={day} style={{ border: '1.5px solid #374151' }} className="p-1 text-center">
                         <div className="flex items-center justify-center gap-0.5">
@@ -1311,7 +1312,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
                     延長時間合計
                   </td>
                   {['月', '火', '水', '木', '金', '土', '日'].map(day => {
-                    const sched = hoursPlan.weeklyHours[day] || defaultDaySchedule();
+                    const sched = hoursPlan.weeklyHours?.[day] || defaultDaySchedule();
                     const totalExt = sched.beforeExtMinutes + sched.afterExtMinutes;
                     return (
                       <td key={day} style={{ border: '1.5px solid #374151' }} className="p-2 text-center font-bold text-slate-700 bg-slate-50/30">
