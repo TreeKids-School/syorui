@@ -35,5 +35,29 @@ assert.equal(result.periods['2025-04'].finalPlan.startMonth,'2025-04');assert.eq
 assert.equal(JSON.stringify(loaded),preserved,'元のExcelと非表示設定を変更しない');
 assert.throws(()=>review.professionalImportReviewOptions(loaded,sheets.map(sheet=>({...sheet,enabled:false}))),/シートを選択/);
 const below=XLSX.utils.aoa_to_sheet([['開始日'],['令和7年5月15日']]);assert.equal(date.professionalHoursStartDate(below).date,'2025-05-15');
+const manualFixture=XLSX.utils.book_new();
+const undatedHours=XLSX.utils.aoa_to_sheet([
+  ['個別支援計画別表'],['開始日',''],['作成日','2026年2月12日'],['','月','火','水','木','金','土','日'],
+  ['利用開始・終了時間','14:30～17:30'],['【支援前】延長支援時間',''],['【支援後】延長支援時間',''],
+]);
+XLSX.utils.book_append_sheet(manualFixture,undatedHours,'利用時間');
+const manualWorkbook=XLSX.read(XLSX.write(manualFixture,{type:'buffer',bookType:'xlsx'}),{type:'buffer'});
+const manualOriginal=JSON.stringify(manualWorkbook);
+assert.equal(review.professionalImportReviewSheets(manualWorkbook)[0].canImport,false);
+const [manualSheet]=review.professionalImportReviewSheets(manualWorkbook,{},true);
+assert.equal(manualSheet.canImport,true);
+assert.equal(manualSheet.enabled,false);
+assert.equal(manualSheet.month,'');
+assert.throws(()=>review.professionalImportReviewOptions(manualWorkbook,[{...manualSheet,enabled:true}]),/登録月/);
+const manualOptions=review.professionalImportReviewOptions(manualWorkbook,[{...manualSheet,month:'2026-12',enabled:true}]);
+const manualPeriod=parser.parseProfessionalWorkbook(manualWorkbook,'child',manualOptions).periods['2026-12'];
+assert.equal(manualPeriod.serviceHours.startMonth,'2026-12');
+assert.equal(manualPeriod.serviceHours.effectiveStartDate,'2026-12-01');
+assert.equal(manualPeriod.serviceHours.createdAt,'2026-02-12');
+assert.equal(manualPeriod.serviceHours.weeklyHours['月'].startTime,'14:30');
+assert.equal(manualPeriod.hoursManualMonth,true);
+assert.equal(JSON.stringify(manualWorkbook),manualOriginal);
+assert.throws(()=>parser.parseProfessionalWorkbook(manualWorkbook,'child',{undatedHoursMonths:{'利用時間':'2026-13'}}),/登録月/);
+assert.equal(parser.parseProfessionalWorkbook(loaded,'child',{undatedHoursMonths:{'利用時間':'2026-12'},excludedSheets:['5','6','202505','利用時間 (1)']}).periods['2025-05'].serviceHours.effectiveStartDate,'2025-05-20');
 for(const file of ['src/components/ProfessionalPlanImportModal.tsx','src/components/ProfessionalPlanBulkImportModal.tsx'])assert.ok(fs.readFileSync(file,'utf8').includes('<ProfessionalWorkbookReview'));
 console.log('PASS: numeric sheet names retained, upper-right 開始日 and merged/split fields, unresolved month blocks confirmation, manual registration month, mismatch review, draft/final/hours pairing, excluded undated hours, source dates/text immutable, and single/bulk shared review');

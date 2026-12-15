@@ -102,13 +102,14 @@ export async function previewTransfer(input:TransferRecord[],scope:TransferScope
   }
   return result;
 }
-export async function importTransferRecords(input:TransferRecord[],scope:TransferScope,overwrite:boolean,onProgress?:(saved:number,skipped:number)=>void,verify?:(transaction:Transaction)=>Promise<void>){
+export async function importTransferRecords(input:TransferRecord[],scope:TransferScope,overwrite:boolean,onProgress?:(saved:number,skipped:number)=>void,verify?:(transaction:Transaction)=>Promise<void>,operation:'CSV／JSONインポート'|'Excelインポート'='CSV／JSONインポート'){
   const records=input.map(transferDestination);
   if(!records.length)throw new Error('取り込むデータがありません。');
   for(const record of records){const error=transferScopeError(record,scope);if(error)throw new Error(error);}
   let saved=0,skipped=0;
-  for(let index=0;index<records.length;index+=25){
-    const group=records.slice(index,index+25);
+  const groupSize=operation==='Excelインポート'?32:25;
+  for(let index=0;index<records.length;index+=groupSize){
+    const group=records.slice(index,index+groupSize);
     if(scope.book==='implementation'){
       const operations:any[]=[],expectedRevisions=new Map<string,number>(),targets:{record:TransferRecord;proof:NonNullable<ReturnType<typeof previewProofs.get>>}[]=[];
       for(const record of group){
@@ -127,7 +128,7 @@ export async function importTransferRecords(input:TransferRecord[],scope:Transfe
         const before=proof.before?{...cleanTransferData(record.kind,proof.before),childId:proof.before.childId,officeId:proof.before.officeId,planMonth:proof.before.planMonth,month:proof.before.month}:{};
         const delta=proof.before?transferDelta(data,before):data;
         operations.push({method:'set',ref:doc(db,record.kind,record.id),data:delta,options:{merge:true},...(proof.documentBase?{documentBase:proof.documentBase}:{})});
-        auditDocumentWrite({set:(ref:any,data:any,options?:any)=>operations.push({method:'set',ref,data,options})} as any,{officeId:scope.officeId,book:scope.book,childId:record.childId,month:record.month,documentId:record.id,operation:'CSV／JSONインポート'},proof.before,{...record.data,childId:record.childId,officeId:scope.officeId});
+        auditDocumentWrite({set:(ref:any,data:any,options?:any)=>operations.push({method:'set',ref,data,options})} as any,{officeId:scope.officeId,book:scope.book,childId:record.childId,month:record.month,documentId:record.id,operation},proof.before,{...record.data,childId:record.childId,officeId:scope.officeId});
       }
       if(operations.length)await clinicalRuntime.commit(operations,async(transaction:Transaction)=>{
         await verify?.(transaction);

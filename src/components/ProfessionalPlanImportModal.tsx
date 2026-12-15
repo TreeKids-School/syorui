@@ -14,13 +14,15 @@ type ProfessionalPlanImportModalProps = {
   onClose: () => void;
   onImport: (plans: ProfessionalPlanDoc[], hours: ServiceHoursPlan[], overwrite:boolean) => Promise<void>;
   childId: string;
+  registeredMonths?: readonly string[];
 };
 
 export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalProps> = ({
   isOpen,
   onClose,
   onImport,
-  childId
+  childId,
+  registeredMonths
 }) => {
   const [parsedPeriods, setParsedPeriods] = useState<Record<string, ParsedPeriodData>>({});
   const [expandedHours, setExpandedHours] = useState<Record<string, boolean>>({});
@@ -46,6 +48,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
   const processFile = (file: File) => {
     setFileName(file.name);
     setError(null);
+    setOverwrite(false);
     
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -72,7 +75,9 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
       next[newMonth+professionalVariantSuffix(index)]={...target,startMonth:newMonth,variantIndex:index,
         ...(target.finalPlan?{finalPlan:{...target.finalPlan,startMonth:newMonth,variantIndex:index}}:{}),
         ...(target.draftPlan?{draftPlan:{...target.draftPlan,startMonth:newMonth,variantIndex:index}}:{}),
-        ...(target.serviceHours?{serviceHours:{...target.serviceHours,startMonth:newMonth,variantIndex:index}}:{})};
+        ...(target.serviceHours?{serviceHours:{...target.serviceHours,startMonth:newMonth,variantIndex:index,
+          ...(target.hoursManualMonth?{effectiveStartDate:newMonth+'-01'}:{})}}:{}),
+        ...(target.hoursManualMonth?{hoursEffectiveStart:newMonth+'-01'}:{})};
       return next;
     });
   };
@@ -152,10 +157,16 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
     }
   };
 
+  const existingControl=<DropdownSelect label="既存の書類がある場合" showSelectedLabel value={overwrite?'overwrite':'skip'}
+    onChange={value=>{if(!saving)setOverwrite(value==='overwrite');}}
+    options={[{value:'skip',label:'既存を残す'},{value:'overwrite',label:'上書き登録する（アーカイブも対象）'}]}/>;
+
   return (
     <ViewportModal className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       {confirmOverwrite&&<ProfessionalImportOverwriteConfirm count={Object.values(parsedPeriods).filter(period=>!period.skipImport).reduce((count,period)=>count+Number(!!period.finalPlan)+Number(!!period.draftPlan)+Number(!!period.serviceHours),0)} busy={saving} onCancel={()=>setConfirmOverwrite(false)} onConfirm={()=>void handleExecuteImport(true)}/>}
-      {reviewWorkbook&&<ProfessionalWorkbookReview workbook={reviewWorkbook} childId={childId} onClose={()=>setReviewWorkbook(null)} onConfirm={result=>{setParsedPeriods(result.periods);setDebugLogs(result.logs);setReviewWorkbook(null);setStep('preview');}}/>}
+      {reviewWorkbook&&<ProfessionalWorkbookReview workbook={reviewWorkbook} childId={childId}
+        individual={{fileName,existingControl,registeredMonths}} onClose={()=>setReviewWorkbook(null)}
+        onConfirm={result=>{setParsedPeriods(result.periods);setDebugLogs(result.logs);setReviewWorkbook(null);setStep('preview');}}/>}
       <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={()=>{if(!saving)onClose();}} />
       
       <div className="relative bg-white w-full max-w-5xl rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] animate-in fade-in zoom-in duration-200">
@@ -178,7 +189,7 @@ export const ProfessionalPlanImportModal: React.FC<ProfessionalPlanImportModalPr
 
         {/* コンテンツエリア */}
         <div className="flex-1 overflow-y-auto p-8">
-          {step==='preview'&&<div className="mb-4 space-y-3"><DropdownSelect label="既存の書類がある場合" showSelectedLabel value={overwrite?'overwrite':'skip'} onChange={value=>{if(!saving)setOverwrite(value==='overwrite');}} options={[{value:'skip',label:'登録しない（既存を保持）'},{value:'overwrite',label:'上書き登録する（アーカイブも対象）'}]}/><p className="text-sm text-slate-600">選択したシートだけを登録します。同じ児童・登録月・案／本案／利用時間の既存書類（アーカイブ内も含む）には、上で選んだ方法を適用します。</p>{error&&<p role="alert" className="text-sm text-rose-700">{error}</p>}</div>}
+          {step==='preview'&&<div className="mb-4">{existingControl}</div>}
           {step === 'upload' && (
             <div className="space-y-6">
               {error && (

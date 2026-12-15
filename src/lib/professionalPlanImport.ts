@@ -14,6 +14,7 @@ export type ParsedPeriodData = {
   hoursSheetName?:string;
   hoursPlanSheetName?:string;
   hoursEffectiveStart?:string;
+  hoursManualMonth?:boolean;
   skipImport?: boolean;
 };
 
@@ -173,7 +174,7 @@ export function parseMonthFromSheetName(sheetName:string,explicitMonth?:string):
     afterExtMinutes: 0
   });
 
-export type ProfessionalImportOptions={sheetMonths?:Record<string,string>;excludedSheets?:string[]};
+export type ProfessionalImportOptions={sheetMonths?:Record<string,string>;undatedHoursMonths?:Record<string,string>;excludedSheets?:string[]};
 export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string,options:ProfessionalImportOptions={}) {
     const logs: string[] = [];
     try {
@@ -431,11 +432,14 @@ export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string,optio
           const cleanGrid = grid.map(row => Array.isArray(row) ? Array.from(row) : []);
 
           const effective=professionalHoursStartDate(sheet,!!wb.Workbook?.WBProps?.date1904);
-          if(!effective.date){logs.push('警告: 利用時間「'+sheetName+'」は開始年月日が'+(effective.found?'読み取れない':'ない')+'ため取り込みません。');return;}
-          const month=effective.date.slice(0,7);
+          const manualMonth=effective.date?undefined:options.undatedHoursMonths?.[sheetName];
+          if(manualMonth!==undefined&&!/^\d{4}-(0[1-9]|1[0-2])$/.test(manualMonth))throw new Error('シート「'+sheetName+'」の登録月を選んでください。');
+          if(!effective.date&&!manualMonth){logs.push('警告: 利用時間「'+sheetName+'」は開始年月日が'+(effective.found?'読み取れない':'ない')+'ため取り込みません。');return;}
+          const effectiveStartDate=effective.date||manualMonth+'-01';
+          const month=effectiveStartDate.slice(0,7);
           const createdDateCoord=findCellCoordinate(cleanGrid,'作成日');
           const rawHoursDate=createdDateCoord?getMergedCellValue(cleanGrid,createdDateCoord.r,createdDateCoord.c+1):'';
-          logs.push('利用時間「'+sheetName+'」の開始年月日 '+effective.date+' → 適用開始月 '+month);
+          logs.push('利用時間「'+sheetName+'」の開始年月日 '+effectiveStartDate+(manualMonth?'（手入力した登録月の1日）':''));
 
           let weekHeaderRowIdx = -1;
           for (let r = 0; r < cleanGrid.length; r++) {
@@ -459,6 +463,7 @@ export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string,optio
           }
 
           if (weekHeaderRowIdx === -1) {
+            if(manualMonth)throw new Error('利用時間「'+sheetName+'」の曜日欄を読み取れませんでした。Excelの中身を確認してください。');
             logs.push(`  エラー: シート「${sheetName}」に「月〜金」の曜日ヘッダー行を検出できませんでした。スキップします。`);
             return;
           }
@@ -598,7 +603,7 @@ export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string,optio
           }
 
           const parsedHours: ServiceHoursPlan = {
-            ...(effective.date?{effectiveStartDate:effective.date}:{}),
+            effectiveStartDate,
             childId,
             startMonth: month,
             createdAt,
@@ -611,7 +616,9 @@ export function parseProfessionalWorkbook(wb:XLSX.WorkBook, childId:string,optio
           parsedHours.variantIndex=period.variantIndex;
           period.rawHoursDate=rawHoursDate;period.hoursSheetName=sheetName;
           period.hoursPlanSheetName=planSheets.find(plan=>plan.status==='final'&&plan.month===month)?.sheetName;
-          period.hoursEffectiveStart=effective.date;period.serviceHours=parsedHours;
+          period.hoursEffectiveStart=effectiveStartDate;
+          if(manualMonth)period.hoursManualMonth=true;
+          period.serviceHours=parsedHours;
           logs.push(`  → シート「${sheetName}」の利用時間データの抽出に成功しました (対象月: ${month})。`);
         }
       });

@@ -25,7 +25,7 @@ import {createPortal} from 'react-dom';
 import {measureReads} from '../lib/readDiagnostics';
 import {appendDocumentAudit} from '../lib/documentAudit';
 import {DocumentTransferModal} from '../components/DocumentTransferModal';
-import {BatchExcelImport} from '../components/BatchExcelImport';
+import {ImplementationWorkbookImport} from '../components/ImplementationWorkbookImport';
 import {ImplementationAuthorSettings} from '../components/ImplementationAuthorSettings';
 import {supportGoalText} from '../lib/supportGoalText';
 import {ChildSwitcher} from '../components/ChildSwitcher';
@@ -213,6 +213,8 @@ export const SupportImplementation: React.FC<SupportImplementationProps> = ({ ch
   } | null>(null);
 
   const selectedChild = childId ? childrenData.find(c => c.id === childId) : null;
+  const workbookImportUid = auth.currentUser?.uid || '';
+  const workbookImportScope = `${selectedOfficeId}_${childId}_${currentMonth}`;
 
   const [rawError, setRawError] = useState<string | null>(null);
   const [debugError, setDebugError] = useState<{
@@ -1527,7 +1529,19 @@ ${debugError.errorDetails ? JSON.stringify(debugError.errorDetails, null, 2) : '
         </section>
       </ViewportModal>}
       {transferDirection&&<DocumentTransferModal scope={{book:'implementation',officeId:selectedOfficeId,month:currentMonth,children:childrenData,childId}} officeName={officeName} direction={transferDirection} beforeTransfer={async()=>{const signature=activeScope.current+':'+supportDraftSignature(planMeta,rows);await handleSave();if(lastSavedDraft.current!==signature)throw new Error('編集中の内容を保存できませんでした。保存状態を確認してください。');}} onImported={()=>fetchData()} onClose={()=>setTransferDirection(null)} onExcel={transferDirection==='export'?()=>void handleDirectOverwriteExcel():()=>setExcelImportOpen(true)}/>}
-      {excelImportOpen&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/60 p-4"><section role="dialog" aria-modal="true" aria-label="専門的支援実施計画のExcelインポート" className="flex h-[90dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white"><header className="flex justify-between border-b p-4"><h2 className="font-bold">Excelインポート</h2><button type="button" onClick={()=>setExcelImportOpen(false)} className="min-h-10 px-3">閉じる</button></header><div className="min-h-0 flex-1 overflow-y-auto p-4"><BatchExcelImport selectedOfficeId={selectedOfficeId} selectedMonth={currentMonth} childrenData={selectedChild?[selectedChild]:[]} onDataChange={()=>void fetchData()}/></div></section></ViewportModal>}
+      {excelImportOpen&&childId&&selectedChild&&<ImplementationWorkbookImport key={workbookImportScope}
+        context={{officeId:selectedOfficeId,child:{...selectedChild,id:childId},staffId:workbookImportUid,staffName:loginStaffName}}
+        assertScope={()=>{
+          if(activeScope.current!==workbookImportScope || loadedScope.current!==workbookImportScope || auth.currentUser?.uid!==workbookImportUid){
+            throw new Error('表示中の児童・月またはログインが変わりました。');
+          }
+        }}
+        beforeReview={async()=>{
+          const signature=workbookImportScope+':'+supportDraftSignature(planMeta,rows);
+          await handleSave();
+          if(lastSavedDraft.current!==signature)throw new Error('編集中の内容を保存できませんでした。保存状態を確認してください。');
+        }}
+        onClose={saved=>{setExcelImportOpen(false);if(saved)void fetchData();}}/>}
       {isAuthorSettingsOpen&&<ImplementationAuthorSettings key={selectedOfficeId+'_'+currentMonth} officeId={selectedOfficeId} officeName={officeName} month={currentMonth} onSaved={setMonthlySettings} onClose={()=>setIsAuthorSettingsOpen(false)}/>}
       {isChangeHistoryOpen && childId && <SupportChangeHistory key={`${selectedOfficeId}_${childId}_${currentMonth}`} officeId={selectedOfficeId} childId={childId} month={currentMonth} onClose={()=>setIsChangeHistoryOpen(false)} />}
       {isPrintSettingsOpen && <SupportImplementationPrintSettings onPrinted={markMonthPrinted}

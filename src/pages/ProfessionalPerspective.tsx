@@ -263,6 +263,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
 
   // 6ヶ月更新・年単位切り替え用の状態
   const [availableMonths, setAvailableMonths] = useState<string[]>([]);
+  const [availabilityScope,setAvailabilityScope]=useState('');
   const [blankPeriods,setBlankPeriods]=useState<Set<string>>(()=>new Set());
   const [showArchived, setShowArchived] = useState<boolean>(false);
   const [periodArchiveMap, setPeriodArchiveMap] = useState<Record<string, boolean>>({});
@@ -307,6 +308,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
       const snapshots=await Promise.all([PLAN_COL,HOURS_PLAN_COL].map(name=>getDocs(query(collection(db,name),where('childId','==',childId),where('officeId','==',selectedOfficeId)))));
       const availability=professionalMonthAvailability(snapshots.flatMap(snapshot=>snapshot.docs.map(record=>record.data())));
       setAvailableMonths(availability.months);setPeriodArchiveMap(availability.archiveMap);setArchivedMonths(availability.archivedMonths);
+      setAvailabilityScope(selectedOfficeId+'|'+childId);
       setCurrentMonth(previous=>{
         if(availability.months.includes(previous))return previous;
         const today=new Date().toISOString().slice(0,7);
@@ -1377,6 +1379,7 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
         onClose={() => setIsImportOpen(false)}
         onImport={handleImportComplete}
         childId={childId || ''}
+        registeredMonths={availabilityScope===selectedOfficeId+'|'+childId?[...availableMonths,...archivedMonths]:undefined}
       />
 
       {transferDirection&&<DocumentTransferModal scope={{book:'professional',officeId:selectedOfficeId,month:currentMonth,children:childrenData,childId}} officeName={officeName} direction={transferDirection} beforeTransfer={()=>autoSaver.current!.flushAll()} onImported={async()=>{await fetchAvailableMonths();await fetchData();onReload?.();}} onClose={()=>setTransferDirection(null)} onExcel={transferDirection==='export'?()=>void handleExcelExport():()=>setIsImportOpen(true)}/>}
