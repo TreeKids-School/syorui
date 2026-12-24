@@ -1,8 +1,19 @@
+import {readStaffDirectory} from '../lib/staffDirectoryRead';
 import {useDocumentAccess} from '../components/DocumentAccessBoundary';
 import {ReviewTextArea} from '../components/DocumentReview';
 import {measureReads} from '../lib/readDiagnostics';
-import {auditDocumentWrite} from '../lib/documentAudit';
+import {appendDocumentAudit,auditDocumentWrite} from '../lib/documentAudit';
 import {ForceObservationImportModal} from '../components/ForceObservationImportModal';
+import {ForceMonthlyActivitiesModal} from '../components/ForceMonthlyActivitiesModal';
+import {ForceAuthorSettings} from '../components/ForceAuthorSettings';
+import {StaffAccountContext} from '../components/StaffAccountBadge';
+import {ViewportModal} from '../components/ViewportModal';
+import {SupportImplementationPrintSettings} from '../components/SupportImplementationPrintSettings';
+import type {ForcePrintDocument} from '../lib/forceSheetPrint';
+import {applyForceChatRows,cleanForceTag as cleanTagName,readForceMonthlySettings} from '../lib/forceMonthlyActivities';
+import type {ForceMonthlyActivity,ForceMonthlySettings} from '../lib/forceMonthlyActivities';
+import {compactForceRows,hasForceRowInput,keepForceInputRow} from '../lib/forceSheetRows';
+import {loadForceAuthor} from '../lib/forceAuthorSettings';
 import {applyObservationResults} from '../lib/forceObservationImport';
 import {menuTriggerClass} from '../components/ui/menuStyles';
 import {ChildSwitcher} from '../components/ChildSwitcher';
@@ -11,7 +22,7 @@ import {HeaderAccountActions} from '../components/HeaderAccountActions';
 import {DropdownPanel} from '../components/ui/DropdownPanel';
 import {menuActionClass} from '../components/ui/menuStyles';
 import {createPortal} from 'react-dom';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useContext } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -19,7 +30,6 @@ import {
   Calendar,
   Save,
   Printer,
-  Plus,
   Trash2,
   ChevronLeft,
   ChevronRight,
@@ -29,15 +39,14 @@ import {
   Sparkles,
   Zap,
   Loader2,
+  ListChecks,
 } from 'lucide-react';
 import {
   doc,
   getDocFromServer as firestoregetDoc,
   serverTimestamp,
-  collection,
-  getDocsFromServer as firestoregetDocs
+  runTransaction
 } from '../lib/clinicalFirestore';
-const getDocs=measureReads('強行シート',firestoregetDocs);
 const getDoc=measureReads('強行シート',firestoregetDoc);
 
 import { auth, db } from '../lib/firebase';
@@ -51,15 +60,6 @@ interface ForceSheetProps {
   offices: { id: string; name: string }[];
 }
 
-const DEFAULT_ROWS: () => ForceSheetRow[] = () =>
-  Array.from({ length: 10 }, (_, i) => ({
-    id: `row-${i + 1}`,
-    time: '',
-    activity: '',
-    stepContent: '',
-    observation: '',
-  }));
-
 export const ForceSheet: React.FC<ForceSheetProps> = ({
   childrenData,
   selectedOfficeId,
@@ -68,6 +68,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   const { childId } = useParams<{ childId: string }>();
   const navigate = useNavigate();
   const documentAccess=useDocumentAccess();
+  const account=useContext(StaffAccountContext);
   const writeBatch=documentAccess.writeBatch;
   const [logParams]=useSearchParams();
   const logDate=logParams.get('date')||'';
@@ -88,15 +89,81 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   const [serviceDate, setServiceDate] = useState<string>(/^\d{4}-\d{2}-\d{2}$/.test(logDate)?logDate:todayStr);
   const [createdDate, setCreatedDate] = useState<string>(todayStr);
   const [officeName, setOfficeName] = useState<string>('');
-  const [authorName, setAuthorName] = useState<string>('');
-  const [serviceStaffName, setServiceStaffName] = useState<string>('');
-  const [rows, setRows] = useState<ForceSheetRow[]>(DEFAULT_ROWS());
+  const [previousAuthor, setPreviousAuthor] = useState('');
+  const [providerOverride, setProviderOverride] = useState('');
+  const [staffAccountName,setStaffAccountName]=useState('');
+  const loginProvider=account.name||staffAccountName||auth.currentUser?.displayName||'';
+  const serviceStaffName=providerOverride||loginProvider;
+  const [rows, setRows] = useState<ForceSheetRow[]>(()=>keepForceInputRow([]));
   const [notes, setNotes] = useState<string>('');
 
   const forceScope=selectedOfficeId+'_'+childId+'_'+serviceDate;
   const activeForceScope=React.useRef(forceScope);activeForceScope.current=forceScope;
   const loadedForceScope=React.useRef('');
   const forceBaseline=React.useRef<any>(null);
+  const serviceMonth=serviceDate.slice(0,7);
+  const authorScope=selectedOfficeId+'_'+serviceMonth;
+  const [authorEditor,setAuthorEditor]=useState('');
+  const [authorState,setAuthorState]=useState<{scope:string;name?:string;failed?:boolean}>();
+  const authorReady=authorState?.scope===authorScope&&!authorState?.failed;
+  const authorName=authorReady?(authorState?.name??previousAuthor):'';
+  useEffect(()=>{
+    if(!selectedOfficeId||!serviceMonth)return;
+    let current=true;
+    void loadForceAuthor(selectedOfficeId,serviceMonth).then(name=>{
+      if(current)setAuthorState({scope:authorScope,name});
+    }).catch(()=>{if(current)setAuthorState({scope:authorScope,failed:true});});
+    return ()=>{current=false;};
+  },[selectedOfficeId,serviceMonth,authorScope]);
+  const monthlyScope=useMemo(()=>({
+    officeId:selectedOfficeId,childId:childId||'',month:serviceMonth,
+  }),[selectedOfficeId,childId,serviceMonth]);
+  const monthlyRef=useMemo(()=>{
+    if(!monthlyScope.officeId||!monthlyScope.childId||!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthlyScope.month))return null;
+    return doc(db,'offices',monthlyScope.officeId,'force_monthly_activities',monthlyScope.childId+'_'+monthlyScope.month);
+  },[monthlyScope]);
+  const monthlyPath=monthlyRef?.path||'';
+  const activeMonthlyPath=React.useRef(monthlyPath);activeMonthlyPath.current=monthlyPath;
+  const [monthlyLoad,setMonthlyLoad]=useState<{path:string;data?:ForceMonthlySettings;error?:string}>();
+  const [monthlyRetry,setMonthlyRetry]=useState(0);
+  const [monthlyEditor,setMonthlyEditor]=useState('');
+  const monthlySettings=monthlyLoad?.path===monthlyPath?monthlyLoad?.data:undefined;
+  const monthlyError=monthlyLoad?.path===monthlyPath?monthlyLoad?.error:undefined;
+
+  useEffect(()=>{
+    if(!monthlyRef)return;
+    let current=true;
+    void getDoc(monthlyRef).then(snapshot=>{
+      const data=readForceMonthlySettings(snapshot.exists()?snapshot.data():undefined,monthlyScope);
+      if(current)setMonthlyLoad({path:monthlyRef.path,data});
+    }).catch(()=>{
+      if(current)setMonthlyLoad({path:monthlyRef.path,error:'月ごとの支援内容を読み込めませんでした。'});
+    });
+    return ()=>{current=false;};
+  },[monthlyRef,monthlyScope,monthlyRetry]);
+
+  const saveMonthlyActivities = async (activities:ForceMonthlyActivity[]) => {
+    if(!monthlyRef||!monthlySettings)throw new Error('月ごとの支援内容の読み込みが終わっていません。');
+    const result=await documentAccess.track(runTransaction(db,async transaction=>{
+      if(activeMonthlyPath.current!==monthlyRef.path)throw new Error('表示中の月が変わりました。');
+      await documentAccess.verify(transaction);
+      const snapshot=await transaction.get(monthlyRef);
+      if(activeMonthlyPath.current!==monthlyRef.path)throw new Error('表示中の月が変わりました。');
+      const latest=readForceMonthlySettings(snapshot.exists()?snapshot.data():undefined,monthlyScope);
+      if(JSON.stringify(latest.activities)===JSON.stringify(activities))return latest;
+      if(latest.revision!==monthlySettings.revision)throw new Error('登録内容が更新されました。画面を再読み込みして確認してください。');
+      const data={revision:latest.revision+1,activities};
+      transaction.set(monthlyRef,{...monthlyScope,...data,updatedAt:serverTimestamp()});
+      appendDocumentAudit(transaction,{...monthlyScope,book:'force',operation:'月ごとの支援内容の登録'},[
+        {field:'月ごとの支援内容',action:'変更'},
+      ]);
+      return data;
+    }));
+    if(activeMonthlyPath.current===monthlyRef.path){
+      setMonthlyLoad({path:monthlyRef.path,data:result});
+      showNotice('月ごとの支援内容を登録しました');
+    }
+  };
 
   // スタッフ一覧
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
@@ -110,6 +177,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   const [saving, setSaving] = useState<boolean>(false);
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
+  const [printDocument,setPrintDocument]=useState<ForcePrintDocument|null>(null);
 
   // AI変換ステータス
   const [observationImportScope,setObservationImportScope]=useState('');
@@ -133,7 +201,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   useEffect(() => {
     const fetchStaff = async () => {
       try {
-        const staffSnap = await getDocs(collection(db, 'staff'));
+        const staffSnap = await readStaffDirectory();
         const list: StaffMember[] = [];
         let currentStaffName = '';
 
@@ -151,11 +219,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
         list.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
         setStaffList(list);
 
-        // 作成者・提供者が未設定ならログインスタッフをデフォルト設定
-        if (currentStaffName) {
-          setAuthorName((prev) => prev || currentStaffName);
-          setServiceStaffName((prev) => prev || currentStaffName);
-        }
+        setStaffAccountName(currentStaffName);
       } catch (err) {
         console.error('Failed to load staff list:', err);
       }
@@ -164,27 +228,12 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
     fetchStaff();
   }, []);
 
-  // 和暦フォーマットヘルパー (令和)
-  const formatWareki = (dateStr: string) => {
-    if (!dateStr) return { year: '', month: '', day: '' };
-    const parts = dateStr.split('-');
-    if (parts.length !== 3) return { year: '', month: '', day: '' };
-    const y = parseInt(parts[0], 10);
-    const m = parseInt(parts[1], 10);
-    const d = parseInt(parts[2], 10);
-    const rYear = y - 2018;
-    return {
-      year: rYear > 0 ? String(rYear) : '',
-      month: String(m),
-      day: String(d),
-    };
-  };
-
   // 2. 強行シートデータのロード
   const loadForceSheet = useCallback(async () => {
     if (!childId || !serviceDate) return;
     const requestScope=selectedOfficeId+'_'+childId+'_'+serviceDate;
-    loadedForceScope.current='';setRows(DEFAULT_ROWS());setNotes('');setObservationImportScope('');setConvertingRowId(null);
+    loadedForceScope.current='';setRows(keepForceInputRow([]));setNotes('');setObservationImportScope('');setConvertingRowId(null);
+    setPreviousAuthor('');setProviderOverride('');
     try {
       const docKey = `${selectedOfficeId}_${childId}_${serviceDate}`;
       const docRef = doc(db, 'forceSheets', docKey);
@@ -197,24 +246,19 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
         const data = snap.data() as ForceSheetDoc;
         setCreatedDate(data.createdDate || serviceDate);
         setOfficeName(data.officeName || '');
-        if (data.authorName) setAuthorName(data.authorName);
-        if (data.serviceStaffName) setServiceStaffName(data.serviceStaffName);
-        setRows(
-          data.rows && data.rows.length > 0
-            ? data.rows.map((r) => ({
-                id: r.id || `row-${Math.random()}`,
-                time: r.time || '',
-                activity: r.activity || '',
-                stepContent: r.stepContent || '',
-                observation: r.observation || '',
-              }))
-            : DEFAULT_ROWS()
-        );
+        setPreviousAuthor(data.authorName||'');
+        setProviderOverride(data.serviceStaffName||'');
+        setRows(compactForceRows((data.rows||[]).map(r=>({
+          id:r.id||`row-${crypto.randomUUID()}`,
+          time:r.time||'',
+          activity:r.activity||'',
+          stepContent:r.stepContent||'',
+          observation:r.observation||'',
+        }))));
         setNotes(data.notes || '');
       } else {
         // 新規作成時はサービス提供日に作成日を合わせる
         setCreatedDate(serviceDate);
-        setRows(DEFAULT_ROWS());
         setNotes('');
       }
     } catch (err) {
@@ -307,107 +351,29 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
     }, 2500);
   };
 
-  // タグ名から【】などの括弧を除去するヘルパー
-  const cleanTagName = (tag: string | null | undefined): string => {
-    if (!tag) return '';
-    return tag.replace(/[【】\[\]［］「」]/g, '').trim();
-  };
-
   // 様子テキストから冒頭の【タグ名】を除去するヘルパー
   const cleanObservationText = (text: string): string => {
     if (!text) return '';
     return text.replace(/^【[^】]+】\s*/, '').trim();
   };
 
-  // チャットメモを1件適用（時間・タグ・本文を反映。タグから【】は除去、様子欄にタグは含めない）
-  const handleApplyChatMessage = (msg: ChatMessage) => {
-    const msgTime = formatMsgTime(msg.timestamp);
-    const msgTag = cleanTagName(msg.tag);
-    const msgObservation = cleanObservationText(msg.text); // タグなし、純粋な本文のみ
-
-    setRows((prevRows) => {
-      // observation が空いている最初の行を探す
-      const emptyIndex = prevRows.findIndex((r) => !r.observation.trim());
-
-      let nextRows = [...prevRows];
-      if (emptyIndex !== -1) {
-        nextRows[emptyIndex] = {
-          ...nextRows[emptyIndex],
-          time: msgTime,
-          activity: msgTag,
-          observation: msgObservation,
-        };
-        showNotice(`${emptyIndex + 1}行目にチャットメモを反映しました`);
-      } else {
-        // すべて埋まっている場合は新規行を追加
-        const newRow: ForceSheetRow = {
-          id: `row-${Date.now()}`,
-          time: msgTime,
-          activity: msgTag,
-          stepContent: '',
-          observation: msgObservation,
-        };
-        nextRows.push(newRow);
-        showNotice('新規行を追加してチャットメモを反映しました');
-      }
-      return nextRows;
-    });
-
-    setUsedMessageIds((prev) => {
-      const next = new Set(prev);
-      next.add(msg.id);
-      return next;
-    });
+  const applyChatMessages = (messages:ChatMessage[]) => {
+    if(!messages.length||!documentAccess.writable||loadingMessages||loadedForceScope.current!==forceScope)return;
+    if(!monthlySettings){showNotice(monthlyError||'月ごとの支援内容を読み込み中です。');return;}
+    const fields=messages.map(message=>({
+      time:formatMsgTime(message.timestamp),
+      activity:cleanTagName(message.tag),
+      observation:cleanObservationText(message.text),
+    }));
+    const result=applyForceChatRows(compactForceRows(rows),fields,monthlySettings.activities,()=>`row-${crypto.randomUUID()}`);
+    setRows(keepForceInputRow(result.rows));
+    setUsedMessageIds(previous=>new Set([...previous,...messages.map(message=>message.id)]));
+    showNotice(messages.length===1?`${result.appliedRows[0]+1}行目にチャットメモを反映しました`:`チャットメモ${messages.length}件を一括反映しました`);
   };
 
-  // チャットメモを時間順に全件一括反映
-  const handleApplyAllMessages = () => {
-    if (chatMessages.length === 0) return;
-
-    setRows((prevRows) => {
-      const nextRows = [...prevRows];
-      let rowIndex = 0;
-
-      chatMessages.forEach((msg) => {
-        const msgTime = formatMsgTime(msg.timestamp);
-        const msgTag = cleanTagName(msg.tag);
-        const msgObservation = cleanObservationText(msg.text);
-
-        // 空いている行を探す（rowIndex から開始）
-        while (rowIndex < nextRows.length && nextRows[rowIndex].observation.trim()) {
-          rowIndex++;
-        }
-
-        if (rowIndex < nextRows.length) {
-          nextRows[rowIndex] = {
-            ...nextRows[rowIndex],
-            time: msgTime,
-            activity: msgTag,
-            observation: msgObservation,
-          };
-          rowIndex++;
-        } else {
-          // 行が足りなければ新規追加
-          nextRows.push({
-            id: `row-${Date.now()}-${Math.random()}`,
-            time: msgTime,
-            activity: msgTag,
-            stepContent: '',
-            observation: msgObservation,
-          });
-        }
-      });
-
-      return nextRows;
-    });
-
-    setUsedMessageIds(new Set(chatMessages.map((m) => m.id)));
-    showNotice(`チャットメモ${chatMessages.length}件を一括反映しました`);
-  };
-
-  // 時間を5分刻み・15分刻みに丸める（四捨五入）ヘルパー
+  // 分を5分刻みに丸める。
   // 例: 13分→15分、18分→20分、12分→10分、16分→15分
-  const roundMinutes = (timeStr: string, interval: number = 5) => {
+  const roundMinutes = (timeStr: string) => {
     if (!timeStr || !timeStr.includes(':')) return timeStr;
     const parts = timeStr.trim().split(':');
     if (parts.length < 2) return timeStr;
@@ -415,7 +381,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
     let m = parseInt(parts[1], 10);
     if (isNaN(h) || isNaN(m)) return timeStr;
 
-    let roundedM = Math.round(m / interval) * interval;
+    let roundedM = Math.round(m / 5) * 5;
     if (roundedM >= 60) {
       h = (h + 1) % 24;
       roundedM = 0;
@@ -423,18 +389,17 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
     return `${String(h).padStart(2, '0')}:${String(roundedM).padStart(2, '0')}`;
   };
 
-  // 全行の時間を一括で丸める（5分単位 / 15分単位）
-  const handleAlignTimes = (interval: number) => {
+  const handleAlignTimes = () => {
     setRows((prev) =>
       prev.map((r) => {
         if (!r.time) return r;
         return {
           ...r,
-          time: roundMinutes(r.time, interval),
+          time: roundMinutes(r.time),
         };
       })
     );
-    showNotice(`時刻を${interval}分刻み（四捨五入）で揃えました`);
+    showNotice('時刻を5分刻みで揃えました');
   };
 
   // Gemini APIキー取得ヘルパー
@@ -490,31 +455,15 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   };
 
   // 行の編集ハンドラ
-  const handleRowChange = (id: string, field: keyof ForceSheetRow, value: any) => {
+  const handleRowChange = (id: string, field: 'time'|'activity'|'stepContent'|'observation', value: string) => {
     setRows((prev) =>
-      prev.map((r) => (r.id === id ? { ...r, [field]: value } : r))
+      keepForceInputRow(prev.map((r) => (r.id === id ? { ...r, [field]: value } : r)))
     );
-  };
-
-  // 行追加
-  const handleAddRow = () => {
-    const newRow: ForceSheetRow = {
-      id: `row-${Date.now()}`,
-      time: '',
-      activity: '',
-      stepContent: '',
-      observation: '',
-    };
-    setRows((prev) => [...prev, newRow]);
   };
 
   // 行削除
   const handleDeleteRow = (id: string) => {
-    if (rows.length <= 1) {
-      alert('これ以上削除できません');
-      return;
-    }
-    setRows((prev) => prev.filter((r) => r.id !== id));
+    setRows((prev) => compactForceRows(prev.filter((r) => r.id !== id)));
   };
 
   // 強行シートの保存
@@ -530,9 +479,9 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
         officeName,
         createdDate,
         serviceDate,
-        authorName,
+        authorName:authorReady?authorName:previousAuthor,
         serviceStaffName,
-        rows,
+        rows: rows.filter(hasForceRowInput),
         notes,
         updatedAt: serverTimestamp(),
       };
@@ -551,15 +500,15 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
     }
   };
 
-  // 印刷
   const handlePrint = () => {
-    document.body.classList.add('print-force');
-    const handleAfterPrint = () => {
-      document.body.classList.remove('print-force');
-      window.removeEventListener('afterprint', handleAfterPrint);
-    };
-    window.addEventListener('afterprint', handleAfterPrint);
-    window.print();
+    if(loadedForceScope.current!==forceScope){
+      showNotice('書類の読み込みが終わってから印刷してください。');
+      return;
+    }
+    setPrintDocument({
+      childName:currentChild?.fullName||'',officeName,createdDate,serviceDate,
+      authorName:authorReady?authorName:previousAuthor,serviceStaffName,notes,rows:rows.filter(hasForceRowInput),
+    });
   };
 
   // 日付の前後移動
@@ -593,8 +542,11 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
     return 'bg-rose-50 text-rose-700 border-rose-200';
   };
 
-  const monthlyTasks=(compact=false)=><DropdownPanel label="月次作業" variant={compact?'icon':'content'} icon={<Calendar size={18}/>} triggerContent={compact?<Calendar size={18}/>:<span className={menuTriggerClass}><Calendar size={17} className="text-primary"/>月次作業</span>} itemCount={1}>
-    {close=><button type="button" className={menuActionClass} onClick={()=>{close();setObservationImportScope(forceScope);}}><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">1</span>様子を作成・一括反映</button>}
+  const monthlyTasks=(compact=false)=><DropdownPanel label="月次作業" variant={compact?'icon':'content'} icon={<Calendar size={18}/>} triggerContent={compact?<Calendar size={18}/>:<span className={menuTriggerClass}><Calendar size={17} className="text-primary"/>月次作業</span>} itemCount={2} preferredHeight={152}>
+    {close=><>
+      <button type="button" className={menuActionClass} onClick={()=>{close();setMonthlyEditor(monthlyPath);}}><ListChecks size={18}/>月ごとの支援内容を登録</button>
+      <button type="button" className={menuActionClass} onClick={()=>{close();setObservationImportScope(forceScope);}}><Sparkles size={18}/>様子を作成・一括反映</button>
+    </>}
   </DropdownPanel>;
   const headerButtonClass='flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-50';
   const dateControls=(compact=false)=><div className="flex min-w-0 items-center gap-2">
@@ -604,14 +556,11 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
   </div>;
   const settingsMenu=(compact=false)=><DropdownPanel label="強行シートの設定" icon={<Settings size={20}/>} itemCount={compact?4:2}>
     {close=><>
-      <button type="button" className={menuActionClass} onClick={()=>{close();document.getElementById('force-sheet-author')?.scrollIntoView({behavior:'smooth',block:'center'});document.getElementById('force-sheet-author')?.focus({preventScroll:true});}}><Settings size={18}/>作成者・提供者の設定</button>
+    <button type="button" className={menuActionClass} onClick={()=>{close();setAuthorEditor(authorScope);}}><Settings size={18}/>月ごとの作成者を設定</button>
       <button type="button" className={menuActionClass} onClick={()=>{close();setServiceDate(todayStr);setCreatedDate(todayStr);}}><Calendar size={18}/>今日を表示</button>
       {compact&&<><button type="button" className={menuActionClass} onClick={()=>{close();handlePrint();}}><Printer size={18}/>印刷 / PDF</button><button type="button" className={menuActionClass} disabled={saving} onClick={()=>{close();void handleSave();}}><Save size={18}/>{saving?'保存中…':'書類を保存'}</button></>}
     </>}
   </DropdownPanel>;
-
-  const serviceWareki = formatWareki(serviceDate);
-  const createdWareki = formatWareki(createdDate);
 
   return (
     <div className="min-h-screen bg-slate-50/50 pb-20 print:bg-white print:p-0 print:m-0">
@@ -635,7 +584,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2.5">
             {monthlyTasks()}
-            <button type="button" aria-label="印刷" title="印刷 / PDF" onClick={handlePrint} className={headerButtonClass}><Printer size={20}/></button>
+            <button type="button" aria-label="印刷" title="印刷設定とプレビュー" onClick={handlePrint} className={headerButtonClass}><Printer size={20}/></button>
             {dateControls()}
             <button type="button" onClick={()=>void handleSave()} disabled={saving} className="flex min-h-10 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50">
               {saveSuccess?<CheckCircle2 size={18}/>:<Save size={18}/>}{saving?'保存中…':saveSuccess?'保存完了':'保存する'}
@@ -646,10 +595,31 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
         </div>
       </div>
 
+      {printDocument&&<SupportImplementationPrintSettings forceDocument={printDocument} onClose={()=>setPrintDocument(null)}/>}
+      {authorEditor===authorScope&&selectedOfficeId&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/60 p-4">
+        <section role="dialog" aria-modal="true" aria-labelledby="force-author-title" className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl bg-white shadow-xl">
+          <h2 id="force-author-title" className="border-b border-slate-200 px-4 py-3 font-bold">月ごとの作成者を設定</h2>
+          <ForceAuthorSettings key={authorScope} officeId={selectedOfficeId} officeName={offices.find(office=>office.id===selectedOfficeId)?.name||officeName}
+            month={serviceMonth} verify={documentAccess.verify} track={documentAccess.track}
+            onSaved={name=>setAuthorState({scope:authorScope,name})} onClose={()=>setAuthorEditor('')}/>
+        </section>
+      </ViewportModal>}
+      {monthlyEditor&&monthlyEditor===monthlyPath&&monthlySettings&&<ForceMonthlyActivitiesModal key={monthlyPath}
+        month={serviceMonth} saved={monthlySettings.activities}
+        onClose={()=>setMonthlyEditor(previous=>previous===monthlyPath?'':previous)} onSave={saveMonthlyActivities}/>}
+      {monthlyEditor&&monthlyEditor===monthlyPath&&!monthlySettings&&<ViewportModal className="fixed inset-0 z-[10020] flex items-center justify-center bg-slate-900/60 p-4">
+        <section role="dialog" aria-modal="true" aria-label="月ごとの支援内容" className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-4 shadow-xl">
+          <p role="status" className="text-sm">{monthlyError||'月ごとの支援内容を読み込み中です。'}</p>
+          <div className="flex justify-end gap-2">
+            <button type="button" className={menuTriggerClass} onClick={()=>setMonthlyEditor('')}>閉じる</button>
+            {monthlyError&&<button type="button" className={menuTriggerClass} onClick={()=>{setMonthlyLoad(undefined);setMonthlyRetry(value=>value+1);}}>再読み込み</button>}
+          </div>
+        </section>
+      </ViewportModal>}
       {observationImportScope===forceScope&&<ForceObservationImportModal key={forceScope} date={serviceDate} rows={rows} onClose={()=>setObservationImportScope('')} onApply={(sources,results)=>{
         if(activeForceScope.current!==observationImportScope)throw new Error('別の書類に切り替わりました。開き直してください。');
         const updated=applyObservationResults(rows,sources,results);
-        setRows(updated);setObservationImportScope('');showNotice(results.length+'件の様子を反映しました。書類を保存してください。');
+        setRows(keepForceInputRow(updated));setObservationImportScope('');showNotice(results.length+'件の様子を反映しました。書類を保存してください。');
       }}/>}
       {feedbackNotice && (
         <div className="fixed bottom-6 right-6 z-50 bg-slate-900/90 backdrop-blur-md text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 border border-white/10 animate-fade-in print:hidden">
@@ -663,7 +633,6 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* 左側：書類プレビュー＆編集エリア (8カラム) */}
           <div
-            id="force-sheet-print"
             className="lg:col-span-8 bg-white rounded-2xl shadow-xl shadow-slate-200/50 border border-slate-200 p-8 print:p-0 print:border-none print:shadow-none print:rounded-none print:w-full"
           >
             {/* 書類タイトル */}
@@ -673,178 +642,41 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
               </h2>
             </div>
 
-            {/* ヘッダー情報テーブル */}
-            <table className="w-full border-collapse border-2 border-slate-800 text-sm mb-4">
-              <tbody>
-                <tr>
-                  <th className="border border-slate-800 bg-slate-50 px-3 py-2 text-center font-bold text-slate-800 w-32">
-                    利用者氏名
-                  </th>
-                  <td className="border border-slate-800 px-3 py-2 font-bold text-base text-slate-900">
-                    {currentChild?.fullName || ''}
-                  </td>
-                  <th className="border border-slate-800 bg-slate-50 px-3 py-2 text-center font-bold text-slate-800 w-32">
-                    作成日
-                  </th>
-                  <td className="border border-slate-800 px-3 py-2 w-52">
-                    {/* カレンダーで選べる作成日 */}
-                    <div className="relative flex items-center gap-1 font-medium group">
-                      <span>R</span>
-                      <span className="w-6 text-center font-bold">{createdWareki.year}</span>
-                      <span>年</span>
-                      <span className="w-6 text-center font-bold">{createdWareki.month}</span>
-                      <span>月</span>
-                      <span className="w-6 text-center font-bold">{createdWareki.day}</span>
-                      <span>日</span>
-                      <label className="ml-1 cursor-pointer p-1 hover:bg-slate-100 rounded text-slate-400 hover:text-slate-700 print:hidden" title="カレンダーから日付を選択">
-                        <Calendar size={14} />
-                        <input
-                          type="date"
-                          value={createdDate}
-                          onChange={(e) => setCreatedDate(e.target.value)}
-                          className="sr-only"
-                        />
-                      </label>
-                    </div>
-                  </td>
-                </tr>
-                <tr>
-                  <th className="border border-slate-800 bg-slate-50 px-3 py-2 text-center font-bold text-slate-800">
-                    作成者名
-                  </th>
-                  <td className="border border-slate-800 px-2 py-1">
-                    {/* staff内から選択式（手動入力も可能） */}
-                    <div className="flex items-center gap-1">
-                      <select
-                        id="force-sheet-author"
-                        aria-label="作成者名"
-                        value={staffList.some((s) => s.name === authorName) ? authorName : authorName ? '__custom__' : ''}
-                        onChange={(e) => {
-                          if (e.target.value !== '__custom__') {
-                            setAuthorName(e.target.value);
-                          }
-                        }}
-                        className="w-full px-2 py-1 bg-transparent outline-none font-medium text-slate-800 cursor-pointer print:hidden"
-                      >
-                        <option value="">-- スタッフを選択 --</option>
-                        {staffList.map((s) => (
-                          <option key={s.id} value={s.name}>
-                            {s.name}
-                          </option>
-                        ))}
-                        {authorName && !staffList.some((s) => s.name === authorName) && (
-                          <option value="__custom__">{authorName} (手動入力)</option>
-                        )}
-                      </select>
-                      {/* 印刷用 & 自由編集用テキスト表示 */}
-                      <span className="hidden print:inline font-medium text-slate-800 px-2">
-                        {authorName}
-                      </span>
-                    </div>
-                  </td>
-                  <th className="border border-slate-800 bg-slate-50 px-3 py-2 text-center font-bold text-slate-800">
-                    サービス提供日
-                  </th>
-                  <td className="border border-slate-800 px-3 py-2">
-                    {/* カレンダーで選べるサービス提供日 */}
-                    <div className="relative flex items-center gap-1 font-medium group">
-                      <span>R</span>
-                      <span className="w-6 text-center font-bold">{serviceWareki.year}</span>
-                      <span>年</span>
-                      <span className="w-6 text-center font-bold">{serviceWareki.month}</span>
-                      <span>月</span>
-                      <span className="w-6 text-center font-bold">{serviceWareki.day}</span>
-                      <span>日</span>
-                      <label className="ml-1 cursor-pointer p-1 hover:bg-slate-100 rounded text-slate-400 hover:text-slate-700 print:hidden" title="カレンダーから日付を選択">
-                        <Calendar size={14} />
-                        <input
-                          type="date"
-                          value={serviceDate}
-                          onChange={(e) => {
-                            setServiceDate(e.target.value);
-                            setCreatedDate(e.target.value);
-                          }}
-                          className="sr-only"
-                        />
-                      </label>
-                    </div>
-                  </td>
-                </tr>
-                <tr>
-                  <th className="border border-slate-800 bg-slate-50 px-3 py-2 text-center font-bold text-slate-800">
-                    サービス提供者名
-                  </th>
-                  <td colSpan={3} className="border border-slate-800 px-2 py-1">
-                    {/* staff内から選択式 */}
-                    <div className="flex items-center gap-1">
-                      <select
-                        value={staffList.some((s) => s.name === serviceStaffName) ? serviceStaffName : serviceStaffName ? '__custom__' : ''}
-                        onChange={(e) => {
-                          if (e.target.value !== '__custom__') {
-                            setServiceStaffName(e.target.value);
-                          }
-                        }}
-                        className="w-full px-2 py-1 bg-transparent outline-none font-medium text-slate-800 cursor-pointer print:hidden"
-                      >
-                        <option value="">-- スタッフを選択 --</option>
-                        {staffList.map((s) => (
-                          <option key={s.id} value={s.name}>
-                            {s.name}
-                          </option>
-                        ))}
-                        {serviceStaffName && !staffList.some((s) => s.name === serviceStaffName) && (
-                          <option value="__custom__">{serviceStaffName} (手動入力)</option>
-                        )}
-                      </select>
-                      {/* 印刷用テキスト表示 */}
-                      <span className="hidden print:inline font-medium text-slate-800 px-2">
-                        {serviceStaffName}
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-
-            {/* テーブル上部ツールバー（時間丸め・AI変換・操作） */}
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-3 print:hidden">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-bold text-slate-500 flex items-center gap-1">
-                  <Clock size={13} /> 時間を整える:
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleAlignTimes(5)}
-                  className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-bold transition-all active:scale-95 cursor-pointer shadow-2xs"
-                  title="例: 13分→15分、18分→20分、12分→10分"
-                >
-                  5分刻みに揃える (四捨五入)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAlignTimes(15)}
-                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-xs font-bold transition-all active:scale-95 cursor-pointer shadow-2xs"
-                  title="15分刻みに揃える"
-                >
-                  15分刻み
-                </button>
-
-                <div className="h-4 w-px bg-slate-200 mx-1" />
-
-
+            <dl className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-slate-200 px-3 py-2 text-sm print:hidden">
+              <div className="flex items-center gap-2">
+                <dt className="text-slate-600">作成日</dt>
+                <dd><input type="date" aria-label="作成日" value={createdDate}
+                  onChange={event=>{if(event.target.value)setCreatedDate(event.target.value);}}
+                  className="min-h-10 rounded-xl border border-slate-200 bg-white px-2 text-slate-800"/></dd>
               </div>
-
-              <div className="text-[11px] text-slate-400">
-                ※時間や様子は直接手動編集も可能です
+              <div className="flex items-center gap-2">
+                <dt className="text-slate-600">作成者名</dt>
+                <dd className="font-medium text-slate-800">{authorReady?authorName||'未設定':authorState?.failed&&authorState.scope===authorScope?'取得できませんでした':'読み込み中…'}</dd>
               </div>
-            </div>
+              <div className="flex items-center gap-2">
+                <dt className="text-slate-600">サービス提供者名</dt>
+                <dd><select aria-label="サービス提供者名" value={serviceStaffName}
+                  onChange={event=>setProviderOverride(event.target.value)}
+                  className="min-h-10 max-w-full rounded-xl border border-slate-200 bg-white px-2 text-slate-800">
+                  <option value="">スタッフを選択</option>
+                  {loginProvider&&loginProvider!==serviceStaffName&&!staffList.some(staff=>staff.name===loginProvider)&&<option value={loginProvider}>{loginProvider}</option>}
+                  {serviceStaffName&&!staffList.some(staff=>staff.name===serviceStaffName)&&<option value={serviceStaffName}>{serviceStaffName}</option>}
+                  {staffList.map(staff=><option key={staff.id} value={staff.name}>{staff.name}</option>)}
+                </select></dd>
+              </div>
+            </dl>
 
             {/* 明細テーブル */}
             <div className="overflow-x-auto">
               <table className="w-full border-collapse border-2 border-slate-800 text-xs md:text-sm">
                 <thead>
                   <tr className="bg-slate-50 text-slate-800 font-bold border-b-2 border-slate-800">
-                    <th className="border border-slate-800 px-2 py-2 w-20 text-center">時刻等</th>
+                    <th scope="col" className="w-20 border border-slate-800 px-1 py-2 text-center">
+                      <span className="block">時刻等</span>
+                      <button type="button" onClick={handleAlignTimes} title="入力済みの時刻を5分刻みに四捨五入"
+                        aria-label="時刻を5分刻みに揃える"
+                        className="mt-1 min-h-10 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-1.5 text-sm font-medium text-slate-700 hover:bg-slate-100 print:hidden">5分刻み</button>
+                    </th>
                     <th className="border border-slate-800 px-2 py-2 w-40 text-center">予定・内容・活動</th>
                     <th className="border border-slate-800 px-2 py-2 w-64 text-center">
                       <div className="text-[11px] text-slate-500 font-normal">手順</div>
@@ -856,7 +688,13 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
                 </thead>
                 <tbody>
                   {rows.map((row) => (
-                    <tr key={row.id} className="border-b border-slate-800 hover:bg-slate-50/50 transition-colors">
+                    <tr key={row.id}
+                      className={'border-b border-slate-800 hover:bg-slate-50/50 transition-colors '+(!hasForceRowInput(row)?'print:hidden':'')}
+                      onBlur={event=>{
+                        if(!event.currentTarget.contains(event.relatedTarget)&&!hasForceRowInput(row)){
+                          setRows(previous=>compactForceRows(previous));
+                        }
+                      }}>
                       {/* 時刻等（手動入力可） */}
                       <td className="border border-slate-800 p-1.5 align-middle text-center">
                         <input
@@ -928,8 +766,11 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
                       {/* 操作 (行削除) */}
                       <td className="border border-slate-800 p-1 text-center align-middle print:hidden">
                         <button
+                          type="button"
                           onClick={() => handleDeleteRow(row.id)}
-                          className="p-1 text-slate-300 hover:text-red-500 rounded transition-colors cursor-pointer"
+                          disabled={!hasForceRowInput(row)}
+                          aria-label="行を削除"
+                          className="p-1 text-slate-300 hover:text-red-500 rounded transition-colors cursor-pointer disabled:invisible"
                           title="行を削除"
                         >
                           <Trash2 size={14} />
@@ -939,17 +780,6 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
                   ))}
                 </tbody>
               </table>
-            </div>
-
-            {/* 行追加ボタン (印刷時非表示) */}
-            <div className="mt-3 flex justify-start print:hidden">
-              <button
-                onClick={handleAddRow}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg text-xs font-bold transition-colors cursor-pointer"
-              >
-                <Plus size={14} />
-                <span>行を追加</span>
-              </button>
             </div>
 
             {/* 特記事項、その他 */}
@@ -985,7 +815,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
             {/* 一括反映ボタン */}
             {chatMessages.length > 0 && (
               <button
-                onClick={handleApplyAllMessages}
+                onClick={()=>applyChatMessages(chatMessages)}
                 className="w-full mb-3 flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-rose-500 to-amber-500 hover:from-rose-600 hover:to-amber-600 text-white rounded-xl font-bold text-xs shadow-md shadow-rose-200 transition-all active:scale-98 cursor-pointer"
               >
                 <Zap size={15} />
@@ -996,7 +826,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
             <div className="bg-amber-50/70 border border-amber-200/60 rounded-xl p-3 mb-4 text-xs text-amber-800 leading-relaxed flex items-start gap-2">
               <Sparkles size={16} className="text-amber-500 flex-shrink-0 mt-0.5" />
               <span>
-                メモブロックを<strong>クリック</strong>すると、書類の空いている枠に「時間」「タグ」「本文（タグなし）」が上から順に自動で当てはまります！
+                メモをクリックすると書類に反映します。登録済みのタグには、その月の支援内容も入ります。
               </span>
             </div>
 
@@ -1022,7 +852,7 @@ export const ForceSheet: React.FC<ForceSheetProps> = ({
                   return (
                     <div
                       key={msg.id}
-                      onClick={() => handleApplyChatMessage(msg)}
+                      onClick={() => applyChatMessages([msg])}
                       className={`group relative p-3.5 rounded-xl border transition-all cursor-pointer select-none text-left ${
                         isUsed
                           ? 'bg-slate-50/80 border-slate-200 opacity-70 hover:opacity-100 hover:border-slate-300'

@@ -3,8 +3,10 @@ import {getSynchronizedDocs} from './lib/synchronizedQuery';
 import {DocumentAccessBoundary} from './components/DocumentAccessBoundary';
 import {OfficeNavigationContext} from './components/OfficeNavigationContext';
 import {setAuditActor,setAuditChildren} from './lib/documentAudit';
-import {getMonitoringPlans,patchMonitoringPlan} from './lib/monitoringPlans';
-import {measureRead} from './lib/readDiagnostics';
+import {getMonitoringPlans} from './lib/monitoringPlans';
+import {indexedMonitoringPlans,MONITORING_CHANGED,type MonitoringIndex} from './lib/monitoringPlanIndex';
+import {measureRead,setReadDiagnosticsAccount} from './lib/readDiagnostics';
+import {bindOfficeReadUsage} from './lib/officeReadUsage';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import type { User } from 'firebase/auth';
@@ -43,6 +45,10 @@ function AppContent({ user }: { user: User }) {
   const [allPlans, setAllPlans] = useState<any[]>([]);
   const [readError, setReadError] = useState('');
   const [officeInitialized,setOfficeInitialized]=useState(false);
+  const sharesOfficeReadUsage=staffAccount.officeIds?.includes(selectedOfficeId)===true;
+  useEffect(()=>{
+    if(officeInitialized&&sharesOfficeReadUsage)return bindOfficeReadUsage({uid:user.uid,officeId:selectedOfficeId,name:staffAccount.name});
+  },[officeInitialized,selectedOfficeId,sharesOfficeReadUsage,staffAccount.name,user.uid]);
   const [officeReadError, setOfficeReadError] = useState('');
   const [hasLoadedChildren, setHasLoadedChildren] = useState(false);
   const childLoadInFlight = useRef(false);
@@ -54,12 +60,12 @@ function AppContent({ user }: { user: User }) {
       officeLoadInFlight.current = true;
       setOfficeReadError('');
       try {
-        const oSnap = await getSynchronizedDocs('offices',query(collection(db, 'offices')));
+        const oSnap = await measureRead('起動時の事業所一覧',getSynchronizedDocs('offices',query(collection(db, 'offices'))));
         const oList = oSnap.docs.map(d => ({ id: d.id, name: d.data().name }));
         setOffices(oList);
 
         if (user) {
-          const staffDoc = await getDocFromServer(doc(db, 'staff', user.uid));
+          const staffDoc = await measureRead('ログインアカウントの情報',getDocFromServer(doc(db, 'staff', user.uid)));
           setStaffAccount(resolveStaffAccount(staffDoc.exists() ? staffDoc.data() : {}, user.displayName || ''));
           const foundStaffOfficeId = staffDoc.exists() ? staffDoc.data().officeId || '' : '';
           if (foundStaffOfficeId) {
@@ -151,7 +157,7 @@ function AppContent({ user }: { user: User }) {
         };
       }) as Child[];
 
-      // 通知用の本案は事業所単位の別処理で取得し、児童一覧を巻き込まない。
+      // 事業所の期限一覧は児童一覧と別に取得する。
       setChildren(childList);
       setHasLoadedChildren(true);
 
@@ -169,12 +175,22 @@ function AppContent({ user }: { user: User }) {
 
 
 
-  const refreshMonitoring=useCallback(async(refresh=false)=>{
-    if(!officeInitialized)return;
-    try{const plans=await getMonitoringPlans(selectedOfficeId,refresh);setAllPlans(plans);}catch(error){setReadError(describeReadError(error));}
-  },[selectedOfficeId,officeInitialized]);
-  useEffect(()=>{let cancelled=false;if(officeInitialized)getMonitoringPlans(selectedOfficeId).then(plans=>{if(!cancelled)setAllPlans(plans);}).catch(error=>{if(!cancelled)setReadError(describeReadError(error));});return()=>{cancelled=true;};},[selectedOfficeId,officeInitialized]);
-  useEffect(()=>{const changed=(event:Event)=>{const plan=(event as CustomEvent).detail;if(plan?.officeId!==selectedOfficeId||!plan.id)return;patchMonitoringPlan(plan);setAllPlans(previous=>[...previous.filter(value=>value.id!==plan.id),plan]);};window.addEventListener('syorui-task-plan-saved',changed);return()=>window.removeEventListener('syorui-task-plan-saved',changed);},[selectedOfficeId]);
+  const [monitoringRefresh,setMonitoringRefresh]=useState(0);
+  const refreshMonitoring=()=>setMonitoringRefresh(value=>value+1);
+  useEffect(()=>{
+    if(!officeInitialized||!selectedOfficeId)return;
+    let active=true,changedWhileLoading=false;
+    const changed=(event:Event)=>{
+      const {officeId,index}=(event as CustomEvent<{officeId:string;index:MonitoringIndex}>).detail;
+      if(officeId!==selectedOfficeId||!index.initialized)return;
+      changedWhileLoading=true;
+      setAllPlans(indexedMonitoringPlans(index));
+    };
+    window.addEventListener(MONITORING_CHANGED,changed);
+    getMonitoringPlans(selectedOfficeId).then(plans=>{if(active&&!changedWhileLoading)setAllPlans(plans);})
+      .catch(error=>{if(active&&!changedWhileLoading)setReadError(describeReadError(error));});
+    return()=>{active=false;window.removeEventListener(MONITORING_CHANGED,changed);};
+  },[selectedOfficeId,officeInitialized,monitoringRefresh]);
   // モニタリング通知判定ヘルパー
   const checkNeedsMonitoring = (childId: string) => {
     const childPlans = allPlans.filter(p => p.childId === childId && p.officeId === selectedOfficeId && p.archived !== true);
@@ -228,11 +244,11 @@ function AppContent({ user }: { user: User }) {
 
   return (
     <>
-    {readError && <div role="alert" className="fixed inset-x-4 top-4 z-[10000] rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{readError}<button type="button" className="ml-4 underline" onClick={() => {void fetchChildrenAndPlans();void refreshMonitoring(true);}}>再試行</button></div>}
+    {readError && <div role="alert" className="fixed inset-x-4 top-4 z-[10000] rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{readError}<button type="button" className="ml-4 underline" onClick={() => {void fetchChildrenAndPlans();refreshMonitoring();}}>再試行</button></div>}
     {!readError && officeReadError && <div role="alert" className="fixed inset-x-4 top-4 z-[10000] rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">事業所情報を読み込めませんでした。{officeReadError}<button type="button" className="ml-4 underline" onClick={() => void initOffice()}>再試行</button></div>}
     <StaffAccountContext.Provider value={staffAccount}>
     <OfficeNavigationContext.Provider value={{children,offices,showAssignedOnlyByDefault,onOfficeChange:changeOffice}}>
-    <AccountTasksProvider uid={user.uid} officeId={selectedOfficeId} childrenData={filteredChildren} plans={allPlans} enabled={officeInitialized} refreshPlans={()=>void refreshMonitoring()}>
+    <AccountTasksProvider uid={user.uid} officeId={selectedOfficeId} childrenData={filteredChildren} plans={allPlans} enabled={officeInitialized} refreshPlans={refreshMonitoring}>
     <Routes>
       <Route element={
         <Layout 
@@ -264,7 +280,7 @@ function AppContent({ user }: { user: User }) {
             childrenData={filteredChildren} 
             selectedOfficeId={selectedOfficeId} 
             offices={offices}
-            onReload={()=>void refreshMonitoring(true)}
+            onReload={refreshMonitoring}
           />
           </DocumentAccessBoundary>
         } />
@@ -308,6 +324,7 @@ function App() {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setReadDiagnosticsAccount(db.app.options.projectId||'',u?.uid||'');
       setUser(u);
       setAuthLoading(false);
     });

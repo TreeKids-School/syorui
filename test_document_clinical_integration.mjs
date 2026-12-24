@@ -5,6 +5,8 @@ import {createClinicalRuntime} from './shared-records/clinicalRuntime.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),modules=new Map();
 function load(file){file=path.resolve(file);if(modules.has(file))return modules.get(file);const exports={};modules.set(file,exports);new Function('exports','require',ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>id.endsWith('clinicalFirestore')?sdk:id==='./firebase'?{db:sdk.firestore,auth:sdk.auth}:load(path.resolve(path.dirname(file),id+'.ts')));return exports;}
 const save=load('src/lib/supportSaveQueue.ts'),office=load('src/lib/supportOfficeAttendance.ts'),daily=load('src/lib/supportDailyRecords.ts');
+const {supportDailyIdentity}=load('src/lib/supportDailyIdentity.ts');
+const review=load('src/lib/supportRecordReview.ts');
 const {documentClinicalBatch}=load('src/lib/documentClinicalBatch.ts');
 const {describeSupportChanges}=load('src/lib/supportChangeHistory.ts');
 const {appendDocumentAudit}=load('src/lib/documentAudit.ts');
@@ -35,7 +37,7 @@ async function scenario(){
   const access={get writable(){return state.permission;},verify:async()=>{state.checks++;if(!state.permission)throw Error('lease lost');},track:promise=>promise};
   const context={planMeta:meta,childId,selectedOfficeId:officeId,currentMonth:month,loadedScope:{current:scope},activeScope:{current:scope},lastSavedDraft:{current:scope+':'+save.supportDraftSignature(meta,rows)},sharedEditingRevisions:{current:new Map(rowIds.map((_id,index)=>[officeId+'~'+childId+'~'+month+'-0'+(index+1),2]))},
     rows,saveGeneration:{current:0},auditBaseline:{current:{scope,snapshot:{meta,rows:structuredClone(rows)}}},originalExternal:{current:new Map(rows.map(row=>[row.id,row.content.externalInfo]))},originalDocumentFutures:{current:new Map(rows.map(row=>[row.id,row.content.futurePlan]))},assignedSaveIds:{current:new Map()},pendingRowDeletions:{current:new Map()},officeAttendanceDateKeys:new Set(['12月1日','12月2日']),documentAccess:access,clinicalRuntime:runtime,documentClinicalBatch,clinicalDocumentBases:{current:documentBases},
-    supportDraftSignature:save.supportDraftSignature,supportDailyUpdate:daily.supportDailyUpdate,supportDateKey:office.supportDateKey,supportRowDeletions:save.supportRowDeletions,mergeSavedSupportIds:save.mergeSavedSupportIds,isEmptyNewSupportRecord:()=>false,describeSupportChanges,appendDocumentAudit,
+    supportDraftSignature:save.supportDraftSignature,supportDailyUpdate:daily.supportDailyUpdate,supportDateKey:office.supportDateKey,supportRowDeletions:save.supportRowDeletions,mergeSavedSupportIds:save.mergeSavedSupportIds,isEmptyNewSupportRecord:review.isEmptyNewSupportRecord,describeSupportChanges,appendDocumentAudit,
     db:sdk.firestore,auth:sdk.auth,PLAN_COL:'supportPlans',DAILY_COL:'daily_reports',doc:sdk.doc,collection:sdk.collection,serverTimestamp:sdkWithDelay.serverTimestamp,deleteField:sdk.deleteField,loginStaffName:'検証職員',account:{name:'検証職員',color:'#16a34a'},setTimeout:()=>0,invalidateMonthlyTreeCommunications:()=>{},isLoading:false,
     console:{error:(_label,error)=>state.errors.push(error)},setRows:update=>{state.rows=typeof update==='function'?update(state.rows):update;},setSaveStatus:update=>{state.status=typeof update==='function'?update(state.status):update;},
   };
@@ -47,7 +49,9 @@ async function scenario(){
   const manualSource=fs.readFileSync('src/pages/SupportImplementation.tsx','utf8').replace(/\r\n/g,'\n');
   const start=manualSource.indexOf('  const planIdentity='),end=manualSource.indexOf('  useEffect(()=>{\n    const settle=',start);
   const manualCode=ts.transpileModule(manualSource.slice(start,end),{compilerOptions:{target:9}}).outputText;
-  const manualContext={...context,draftState,treeRequestDates:(_month,dates)=>dates.map(date=>month+'-'+date.match(/月(\d+)日/)[1].padStart(2,'0')),putPlanDraft:(key,value)=>{if(value)draftState.current[key]=value;else delete draftState.current[key];},deferredTree:{current:{clear(){}}},refreshSharedView:{current:refreshNow}};
+  const checkedPlanDates=Object.fromEntries(['01','02'].map(day=>[JSON.stringify([sdk.auth.currentUser.uid,officeId,childId,month+'-'+day]),'ready']));
+  context.supportDailyIdentity=supportDailyIdentity;
+  const manualContext={...context,checkedPlanDates,draftState,manualFutureSaveFailure:load('src/lib/manualFutureSaveFailure.ts').manualFutureSaveFailure,treeRequestDates:(_month,dates)=>dates.map(date=>month+'-'+date.match(/月(\d+)日/)[1].padStart(2,'0')),putPlanDraft:(key,value)=>{if(value)draftState.current[key]=value;else delete draftState.current[key];},deferredTree:{current:{clear(){}}},refreshSharedView:{current:refreshNow}};
   const manual=new Function(...Object.keys(manualContext),manualCode+';return {editPlanCell,savePlanCell};')(...Object.values(manualContext));
   const typePlan=text=>manual.editPlanCell(state.rows[0],text),savePlan=()=>manual.savePlanCell(state.rows[0]);
   return {runtime,context,state,edit,saveNow,refreshNow,typePlan,savePlan,draftState,rowIds,conflictEvents,identity:{officeId,childId,date:month+'-01'},hold:()=>{hold=true;return new Promise(resolve=>entered=resolve);},release:()=>acknowledge()};
@@ -117,6 +121,27 @@ const moved=await scenario();moved.state.rows=moved.state.rows.map((row,i)=>i?ro
 console.log('PASS: actual date-change save advances the explicitly chosen destination baseline without copying a shared body');
 const created=await scenario();created.state.rows=created.state.rows.map((row,i)=>i?row:{...row,id:undefined,localKey:'new-local-row'});created.context.auditBaseline.current.snapshot.rows=structuredClone(created.state.rows);created.edit('resultInfo','新規行の結果');await created.saveNow();assert.equal(created.state.status,'saved');const createdId=created.state.rows[0].id;assert.ok(createdId);created.edit('resultInfo','新規作成後の追加入力');await created.saveNow();assert.equal(created.state.status,'saved');assert.equal(sdk.inspectLocalDatabase()['daily_reports/'+createdId].content.resultInfo,'新規作成後の追加入力');
 console.log('PASS: actual newly created row receives its committed editor baseline for subsequent autosave');
+
+const restored=await scenario();
+const emptyRow={localKey:'empty-virtual',childId:restored.identity.childId,planMonth:'2026-12',date:'12月3日',staffId:'',type:'tree_report',archived:true,content:{externalInfo:'',supportContent:[],resultInfo:'',futurePlan:''},createdAt:'',updatedAt:''};
+assert.equal(review.isEmptyNewSupportRecord(emptyRow),true,'unselected virtual rows are not materialized by unrelated saves');
+restored.context.officeAttendanceDateKeys.add(emptyRow.date);
+restored.context.auditBaseline.current.snapshot.rows.push(structuredClone(emptyRow));
+restored.state.rows=daily.archiveSupportRow([...restored.state.rows,emptyRow],emptyRow.localKey);
+restored.context.latestDraft.current.signature=save.supportDraftSignature(restored.context.planMeta,restored.state.rows);
+const beforeRestore=sdk.inspectLocalDatabase();await restored.saveNow();
+assert.equal(restored.state.status,'saved');
+const restoredId=supportDailyIdentity(restored.identity.officeId,restored.identity.childId,'2026-12-03');
+const restoredRow=sdk.inspectLocalDatabase()['daily_reports/'+restoredId];
+assert.equal(restoredRow.archived,false,'restoring an empty virtual day persists adoption');
+assert.equal(restoredRow.content.futurePlan,undefined,'restore never sends an unsaved future plan');
+assert.equal(sdk.inspectLocalDatabase()['communicationRecords/'+restored.identity.officeId+'~'+restored.identity.childId+'~2026-12-03'],undefined,'restore never creates shared text');
+const green=daily.adoptedSupportDays({[restored.identity.childId]:{'12月3日':restoredRow}},{[restored.identity.childId]:{'12月3日':{officeId:restored.identity.officeId}}},restored.identity.officeId);
+assert.equal(green[restored.identity.childId].has(3),true,'the table restores the green frame even without a plan or result');
+assert.equal(daily.adoptedSupportDays({child:{'12月3日':restoredRow}},{child:{'12月3日':{officeId:'other'}}},restored.identity.officeId).child.has(3),false);
+assert.equal(daily.adoptedSupportDays({child:{'12月3日':restoredRow}},{child:{'12月3日':{officeId:restored.identity.officeId,isAbsent:true}}},restored.identity.officeId).child.has(3),false);
+for(const id of restored.rowIds)assert.deepEqual(sdk.inspectLocalDatabase()['daily_reports/'+id],beforeRestore['daily_reports/'+id],'restoring the day leaves other rows unchanged');
+console.log('PASS: restoring a blank virtual day persists adoption and produces the green table frame without shared text or changes to other days');
 
 const disjoint=await scenario();
 disjoint.typePlan('書類で予定を入力');

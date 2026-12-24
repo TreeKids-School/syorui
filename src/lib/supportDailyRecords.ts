@@ -1,6 +1,29 @@
 import {supportDateKey} from './supportOfficeAttendance';
 import {excelExportOfficePriority} from './excelExportOfficeScope';
 import type {DailyReport} from '../types/supportPlan';
+export function archiveSupportRow(rows:DailyReport[],localKey:string){
+  const current=rows.find(row=>row.localKey===localKey);
+  if(!current)return rows;
+  const updated=rows.map(row=>row.localKey===localKey?{...row,archived:!current.archived}:row);
+  return [...updated.filter(row=>!row.archived),...updated.filter(row=>row.archived)];
+}
+
+/** The green frame follows saved active rows, independently of result/plan text. */
+export function adoptedSupportDays(
+  reports:Record<string,Record<string,{archived?:boolean}>>,
+  attendance:Record<string,Record<string,{officeId?:string;isAbsent?:boolean;isWaitlist?:boolean}>>,
+  officeId:string,
+){
+  const selected:Record<string,Set<number>>={};
+  for(const [childId,dates] of Object.entries(reports)){
+    const days=new Set<number>();selected[childId]=days;
+    for(const [date,row] of Object.entries(dates)){
+      const day=Number(date.match(/(\d+)日/)?.[1]),att=attendance[childId]?.[date];
+      if(row.archived!==true&&day>=1&&day<=31&&att?.officeId===officeId&&!att.isAbsent&&!att.isWaitlist)days.add(day);
+    }
+  }
+  return selected;
+}
 
 /** 本文は捨てず、同日の全記録を残す。一覧の採用解除もこの全件を対象にする。 */
 export function groupSupportDailyRecords(records:{id:string;data:any}[],child:{id?:string;offices?:string[]},office:string,month:string) {

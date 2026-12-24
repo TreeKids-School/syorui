@@ -2,6 +2,8 @@ import {supportSelectionPreviewHtml,printSupportBatch} from '../lib/supportImple
 import type {SupportPrintBatchDocument} from '../lib/supportImplementationPrint';
 import {professionalPrintCells,professionalPrintDefaultFonts,professionalPrintHtml,printProfessionalDocuments,PROFESSIONAL_PRINT_PAGE} from '../lib/professionalPlanPrint';
 import type {ProfessionalPrintDocument} from '../lib/professionalPlanPrint';
+import {FORCE_HEADER_PRINT_FONTS,forcePrintCells,forcePrintHtml,forcePrintPageCount,printForceDocument} from '../lib/forceSheetPrint';
+import type {ForcePrintDocument} from '../lib/forceSheetPrint';
 import {ViewportModal} from './ViewportModal';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Printer, X} from 'lucide-react';
@@ -9,20 +11,20 @@ import {applySupportPrintFontSize, selectSupportPrintCell, cellFontSize, PRINT_F
 import type {SupportPrintDocument, SupportPrintRow} from '../lib/supportImplementationPrint';
 
 const EMPTY_ROWS:SupportPrintRow[]=[];
-export function SupportImplementationPrintSettings({documentData,rows:inputRows,professionalDocuments,batchDocuments,onClose,onPrinted}:{
-  documentData?:SupportPrintDocument;rows?:SupportPrintRow[];professionalDocuments?:ProfessionalPrintDocument[];batchDocuments?:SupportPrintBatchDocument[];onClose:()=>void;onPrinted?:()=>Promise<void>;
+export function SupportImplementationPrintSettings({documentData,rows:inputRows,professionalDocuments,batchDocuments,forceDocument,onClose,onPrinted}:{
+  documentData?:SupportPrintDocument;rows?:SupportPrintRow[];professionalDocuments?:ProfessionalPrintDocument[];batchDocuments?:SupportPrintBatchDocument[];forceDocument?:ForcePrintDocument;onClose:()=>void;onPrinted?:()=>Promise<void>;
 }) {
   const rows=inputRows||EMPTY_ROWS;
   const isProfessional=professionalDocuments!==undefined;
   const isBatch=batchDocuments!==undefined;
   const page=isProfessional?PROFESSIONAL_PRINT_PAGE:SUPPORT_PRINT_PAGE;
-  const title=isProfessional?'個別支援計画書の印刷設定':isBatch?'専門的支援実施計画の一括印刷設定':'専門的支援実施計画の印刷設定';
+  const title=forceDocument?'強行シートの印刷設定':isProfessional?'個別支援計画書の印刷設定':isBatch?'専門的支援実施計画の一括印刷設定':'専門的支援実施計画の印刷設定';
   const items=useMemo(()=>isProfessional?professionalDocuments!.map(doc=>({key:doc.key,date:doc.label,verified:true})):isBatch?batchDocuments!.flatMap(doc=>doc.rows.map(row=>({...row,date:doc.documentData.childName+'・'+row.date}))):rows,[professionalDocuments,rows,isProfessional,isBatch,batchDocuments]);
   const [selected, setSelected] = useState(() => new Set(items.map(row => row.key)));
-  const [fonts, setFonts] = useState<Record<string, number>>(()=>professionalDocuments?professionalPrintDefaultFonts(professionalDocuments):{});
+  const [fonts, setFonts] = useState<Record<string, number>>(()=>forceDocument?{...FORCE_HEADER_PRINT_FONTS}:professionalDocuments?professionalPrintDefaultFonts(professionalDocuments):{});
   const [professionalSignDates,setProfessionalSignDates]=useState({draft:false,final:false});
   const [goalHeight, setGoalHeight] = useState(40);
-  const [selectedCells,setSelectedCells]=useState<string[]>([professionalDocuments?.[0] ? professionalDocuments[0].key+':childName' : rows[0] ? `${rows[0].key}:resultInfo` : 'goals']);
+  const [selectedCells,setSelectedCells]=useState<string[]>([forceDocument?'childName':professionalDocuments?.[0] ? professionalDocuments[0].key+':childName' : rows[0] ? `${rows[0].key}:resultInfo` : 'goals']);
   const [overflow, setOverflow] = useState<string[]>([]);
   const [scale, setScale] = useState(0.7);
   const [error, setError] = useState('');
@@ -34,15 +36,15 @@ export function SupportImplementationPrintSettings({documentData,rows:inputRows,
   const selectedBatch=useMemo(()=>batchDocuments?.map(doc=>({...doc,rows:doc.rows.filter(row=>selected.has(row.key))})).filter(doc=>doc.rows.length)||[],[batchDocuments,selected]);
   const batchOverLimit=selectedBatch.some(doc=>doc.rows.length>6);
   const previewDocuments=isBatch?batchDocuments!:[{key:'',documentData:documentData!,rows}];
-  const cells = useMemo(()=>isProfessional?professionalPrintCells(selectedDocuments,{professionalSignDates}):isBatch?batchDocuments!.flatMap(doc=>[{key:doc.key+':goals',label:doc.documentData.childName+'・支援目標'},...doc.rows.flatMap(row=>PRINT_FIELDS.map(field=>({key:row.key+':'+field,label:doc.documentData.childName+'・'+row.date+'・'+PRINT_LABELS[field]})))]):[{key:'goals',label:'支援目標'},...rows.flatMap(row=>PRINT_FIELDS.map(field=>({key:`${row.key}:${field}`,label:`${row.date}・${PRINT_LABELS[field]}`})))],[isProfessional,isBatch,selectedBatch,selectedDocuments,rows,selected,professionalSignDates]);
-  const pageCount=isProfessional?Math.max(1,selectedDocuments.length):isBatch?Math.max(1,previewDocuments.reduce((total,doc)=>total+Math.max(1,Math.ceil(doc.rows.length/6)),0)):Math.max(1,Math.ceil(rows.length/6));
+  const cells = useMemo(()=>forceDocument?forcePrintCells(forceDocument):isProfessional?professionalPrintCells(selectedDocuments,{professionalSignDates}):isBatch?batchDocuments!.flatMap(doc=>[{key:doc.key+':goals',label:doc.documentData.childName+'・支援目標'},...doc.rows.flatMap(row=>PRINT_FIELDS.map(field=>({key:row.key+':'+field,label:doc.documentData.childName+'・'+row.date+'・'+PRINT_LABELS[field]})))]):[{key:'goals',label:'支援目標'},...rows.flatMap(row=>PRINT_FIELDS.map(field=>({key:`${row.key}:${field}`,label:`${row.date}・${PRINT_LABELS[field]}`})))],[forceDocument,isProfessional,isBatch,selectedBatch,selectedDocuments,rows,selected,professionalSignDates]);
+  const pageCount=forceDocument?forcePrintPageCount(forceDocument.rows):isProfessional?Math.max(1,selectedDocuments.length):isBatch?Math.max(1,previewDocuments.reduce((total,doc)=>total+Math.max(1,Math.ceil(doc.rows.length/6)),0)):Math.max(1,Math.ceil(rows.length/6));
   const validSelected=selectedCells.filter(key=>cells.some(cell=>cell.key===key));
   const sizes=validSelected.map(key=>cellFontSize(fonts,key));
   const commonSize=sizes.length>0 && sizes.every(size=>size===sizes[0]) ? sizes[0] : '';
   const selectedCellsRef=useRef(validSelected);
   selectedCellsRef.current=validSelected;
   const settings = {fonts,goalHeight,professionalSignDates,selectedCell:validSelected[0]||'',selectedCells:validSelected};
-  const html = useMemo(()=>isProfessional?professionalPrintHtml(selectedDocuments,{fonts,goalHeight,professionalSignDates,selectedCell:''},true):supportSelectionPreviewHtml(previewDocuments,{fonts,goalHeight,selectedCell:''},[...selected]),[isProfessional,isBatch,batchDocuments,selectedDocuments,documentData,rows,selected,fonts,goalHeight,professionalSignDates]);
+  const html = useMemo(()=>forceDocument?forcePrintHtml(forceDocument,{fonts},true):isProfessional?professionalPrintHtml(selectedDocuments,{fonts,goalHeight,professionalSignDates,selectedCell:''},true):supportSelectionPreviewHtml(previewDocuments,{fonts,goalHeight,selectedCell:''},[...selected]),[forceDocument,isProfessional,isBatch,batchDocuments,selectedDocuments,documentData,rows,selected,fonts,goalHeight,professionalSignDates]);
   const layout = supportPrintLayout(goalHeight);
   useEffect(() => {
     const area = previewArea.current;
@@ -82,7 +84,10 @@ export function SupportImplementationPrintSettings({documentData,rows:inputRows,
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         <aside className="shrink-0 space-y-5 border-b bg-white p-4 lg:w-80 lg:overflow-y-auto lg:border-b-0 lg:border-r">
-          <section className="space-y-2">
+          {forceDocument?<section className="space-y-2">
+            <h3 className="text-sm font-bold">印刷する日　{forceDocument.serviceDate}</h3>
+            <p className="text-sm text-slate-600">A4縦　{pageCount}枚</p>
+          </section>:<section className="space-y-2">
             <h3 className="text-sm font-bold">{isProfessional?'印刷する書類':isBatch?'印刷する採用日':'印刷する日'}　{selectedRows.length}{isProfessional?'枚':isBatch?'日（'+selectedBatch.length+'名）':' / 6日'}</h3>
             {!isProfessional && !isBatch && rows.length >= 6 && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">アーカイブでない日が{rows.length}日あります。印刷は最大6日分です。{selectedRows.length > 6 ? '右側のチェックで6日以内に絞ってください。' : ''}</p>}
             {isBatch&&<div className="max-h-44 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-2">{batchDocuments!.map(doc=><label key={doc.key} className="flex min-h-11 items-center justify-between gap-2 rounded-lg px-2 text-sm hover:bg-slate-50"><span>{doc.documentData.childName}（{doc.rows.filter(row=>selected.has(row.key)).length}日）</span><input aria-label={doc.documentData.childName+'の採用日をすべて印刷'} type="checkbox" checked={doc.rows.every(row=>selected.has(row.key))} onChange={event=>{const checked=event.target.checked;setSelected(previous=>{const next=new Set(previous);for(const row of doc.rows){if(checked)next.add(row.key);else next.delete(row.key);}return next;});}} className="h-4 w-4 accent-emerald-600"/></label>)}</div>}
@@ -98,10 +103,10 @@ export function SupportImplementationPrintSettings({documentData,rows:inputRows,
               </label>)}
               {!items.length && <p className="p-2 text-xs text-slate-500">印刷できる書類がありません。</p>}
             </div>}
-          </section>
+          </section>}
           {isProfessional&&<section className="space-y-2"><h3 className="text-sm font-bold">署名欄の日付</h3><p className="text-xs leading-relaxed text-slate-500">管理責任者欄の「印」の右側に表示します。</p>{([{key:'final',label:'本案に日付を表示'},{key:'draft',label:'案に日付を表示'}] as const).map(option=><label key={option.key} className="flex min-h-11 items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2 text-sm"><span>{option.label}</span><input type="checkbox" checked={professionalSignDates[option.key]} onChange={event=>setProfessionalSignDates(previous=>({...previous,[option.key]:event.target.checked}))}/></label>)}</section>}
           {isProfessional&&<section className="space-y-2"><h3 className="text-sm font-bold">固定レイアウト（A4横）</h3><p className="text-xs leading-relaxed text-slate-500">1書類を1枚に収めます。表は用紙の余白内いっぱいに配置します。</p></section>}
-          {!isProfessional && <section className="space-y-2">
+          {!isProfessional && !forceDocument && <section className="space-y-2">
             <h3 className="text-sm font-bold">固定レイアウト（A4縦・1枚）</h3>
             <label className="flex items-center justify-between gap-2 text-sm">支援目標欄の高さ
               <span><input aria-label="支援目標欄の高さ" type="number" min={24} max={85} step={1} value={goalHeight} onChange={event => {if (event.target.value) setGoalHeight(Math.max(24, Math.min(85, Number(event.target.value))));}} className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-right" /> mm</span>
@@ -130,9 +135,9 @@ export function SupportImplementationPrintSettings({documentData,rows:inputRows,
       </div>
       <footer className="flex shrink-0 items-center justify-end gap-3 border-t bg-slate-50 px-4 py-3">
         <button type="button" disabled={printing} onClick={onClose} className="rounded-lg px-4 py-2 text-sm text-slate-600">閉じる</button>
-        <button type="button" disabled={printing || !selectedRows.length || (!isProfessional && !isBatch && selectedRows.length > 6) || batchOverLimit} onClick={async () => {
+        <button type="button" disabled={printing || (!forceDocument && (!selectedRows.length || (!isProfessional && !isBatch && selectedRows.length > 6) || batchOverLimit))} onClick={async () => {
           setPrinting(true); setError('');
-          try {if(isProfessional)await printProfessionalDocuments(selectedDocuments,settings);else if(isBatch)await printSupportBatch(selectedBatch,settings);else await printSupportDocument(documentData!,rows.filter(row=>selected.has(row.key)),settings);if(onPrinted)await onPrinted();} catch (error) {setError(error instanceof Error ? error.message : '印刷画面を開けませんでした。');} finally {setPrinting(false);}
+          try {if(forceDocument)await printForceDocument(forceDocument,settings);else if(isProfessional)await printProfessionalDocuments(selectedDocuments,settings);else if(isBatch)await printSupportBatch(selectedBatch,settings);else await printSupportDocument(documentData!,rows.filter(row=>selected.has(row.key)),settings);if(onPrinted)await onPrinted();} catch (error) {setError(error instanceof Error ? error.message : '印刷画面を開けませんでした。');} finally {setPrinting(false);}
         }} className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white disabled:opacity-40"><Printer size={16} />{printing ? '印刷画面を準備中…' : '印刷する'}</button>
       </footer>
     </section>

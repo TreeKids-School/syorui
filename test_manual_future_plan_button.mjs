@@ -22,13 +22,16 @@ const actualSave=f.runtime.saveShared.bind(f.runtime);
 const runtime={saveShared(...args){calls++;if(fail)throw Error('fixture unavailable');return actualSave(...args);}};
 const scopeTag={current:'office_child_2026-12'},draftState={current:{}};
 const documentAccess={get writable(){return !readonly;},track:promise=>promise,verify:async()=>{}};
+const failureModule={};new Function('exports',ts.transpileModule(readFileSync('src/lib/manualFutureSaveFailure.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(failureModule);
 const setup=new Function('x',`const {documentAccess,auth,clinicalRuntime,activeScope,loadedScope,draftState}=x;
+const manualFutureSaveFailure=x.manualFutureSaveFailure;
 const currentMonth='2026-12',selectedOfficeId='office',childId='child',officeAttendanceDateKeys=new Set(['12月1日','12月2日']);
 const treeRequestDates=(_,d)=>[d[0]==='12月1日'?'2026-12-01':'2026-12-02'],supportDateKey=date=>date,sharedEditingRevisions={current:new Map()};
+const checkedPlanDates=Object.fromEntries(['2026-12-01','2026-12-02'].map(date=>[JSON.stringify([auth.currentUser.uid,'office','child',date]),'ready']));
 const putPlanDraft=(key,value)=>{if(value)draftState.current[key]=value;else delete draftState.current[key];};
 const invalidateMonthlyTreeCommunications=()=>{},deferredTree={current:{clear(){}}},refreshSharedView={current(){}};
 ${helpers}
-return {editPlanCell,savePlanCell};`)({documentAccess,auth:f.auth,clinicalRuntime:runtime,activeScope:scopeTag,loadedScope:scopeTag,draftState});
+return {editPlanCell,savePlanCell};`)({documentAccess,auth:f.auth,clinicalRuntime:runtime,activeScope:scopeTag,loadedScope:scopeTag,draftState,manualFutureSaveFailure:failureModule.manualFutureSaveFailure});
 setup.editPlanCell(row,'新しい予定');setup.editPlanCell(other,'別日の未送信');
 assert.equal(calls,0);assert.equal(f.data.has(canonicalPath),false);assert.equal(row.content.futurePlan,'');
 await setup.savePlanCell(row);

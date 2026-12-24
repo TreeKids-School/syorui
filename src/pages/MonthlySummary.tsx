@@ -1,16 +1,22 @@
+import {readStaffDirectory} from '../lib/staffDirectoryRead';
+import {debugPlanPresenceEnabled,localPlanPresencePreviewEnabled} from '../lib/localPlanPresencePreview';
 import {ImplementationDeadlineSettings} from '../components/ImplementationDeadlineSettings';
 import {FuturePlanConflictNotice} from '../components/FuturePlanConflictNotice';
 import {clinicalRuntime} from '../lib/clinicalFirestore';
 import {clinicalRefreshMatches} from '../lib/clinicalRefreshScope';
-import {useFuturePlanTaskSharing} from '../hooks/useFuturePlanTaskSharing';
-import {futurePlanTaskScope} from '../lib/sharedFuturePlanTasks';
+import {readSupportTreeDates,supportTreeTextsForDates} from '../lib/supportTreeRead';
 import {getSynchronizedDocs} from '../lib/synchronizedQuery';
+import {readSummaryDaily} from '../lib/summaryDailyReads';
+import {SUMMARY_SAVED,summaryReadSession,type SummaryReadSession,type SummaryWriteChange} from '../lib/summaryReadSession';
+import {readSummaryPlanPresence} from '../lib/summaryPlanPresenceRead';
+import {ReadCounterSetting} from '../components/ReadCounter';
 import {resolveSummaryMonth,readSummaryMonth,rememberSummaryMonth} from '../lib/summaryMonthNavigation';
 import {futurePlanConflicts,treeCommunicationConflicts,legacySourcePlans} from '../lib/futurePlanConflicts';
-import {groupSupportDailyRecords} from '../lib/supportDailyRecords';
+import {groupSupportDailyRecords,adoptedSupportDays} from '../lib/supportDailyRecords';
+import {supportDailyIdentity} from '../lib/supportDailyIdentity';
 import {officeAttendanceDates} from '../lib/supportOfficeAttendance';
 import {collectOfficeFuturePlans} from '../lib/supportFuturePlans';
-import {createDeferredTreeReader,collectOfficeTreeTexts,treeRequestDates,type TreeSourceRecord} from '../lib/deferredTreeCommunications';
+import {createDeferredTreeReader,treeRequestDates,type TreeSourceRecord} from '../lib/deferredTreeCommunications';
 import {TableReadUsage} from '../components/TableReadUsage';
 import {createTableReadMeter} from '../lib/tableReadUsage';
 import type {TableReadUsage as TableReadReport} from '../lib/tableReadUsage';
@@ -22,8 +28,8 @@ import {loadCopySupportGoals} from '../lib/loadCopySupportGoals';
 import {childGoalTreeSource} from '../lib/treeCommunicationCopy';
 import {adoptedTreeCommunications} from '../lib/adoptedTreeCommunications';
 import {implementationCompletionPath,completedImplementationChildren} from '../lib/implementationCompletion';
-import {getMonitoringPlans} from '../lib/monitoringPlans';
-import {registeredImplementationChildren} from '../lib/registeredImplementationPlans';
+import {getRegisteredMonitoringMonth} from '../lib/monitoringPlans';
+import {MONITORING_CHANGED,type MonitoringIndex} from '../lib/monitoringPlanIndex';
 import {OfficeNavigationContext} from '../components/OfficeNavigationContext';
 import {useIsMobile} from '../hooks/useIsMobile';
 import {effectiveSummaryStaffFilter,filterSummaryStaff,resolveOwnStaffId} from '../lib/summaryStaffFilter';
@@ -52,10 +58,11 @@ import { BatchExcelExport } from '../components/BatchExcelExport';
 import { BatchExcelImport } from '../components/BatchExcelImport';
 import {excelExportOfficePriority} from '../lib/excelExportOfficeScope';
 import {countSummaryAttendance, requiredSummaryDays,summaryAdoptionTargets} from '../lib/summaryAttendance';
-import {getMonthlyTreeCommunications,invalidateMonthlyTreeCommunications} from '../lib/monthlyTreeCommunications';
+import {invalidateMonthlyTreeCommunications} from '../lib/monthlyTreeCommunications';
 import {describeReadError} from '../lib/readError';
 import { SettingsGroup, settingsRowClass } from '../components/SettingsGroup';
 import { getMonthlySettings, monthlySettingsRef } from '../lib/monthlySettings';
+import {ForceAuthorSettings} from '../components/ForceAuthorSettings';
 import {SummaryPrintSettings} from '../components/SummaryPrintSettings';
 import type { SummaryPrintOptions } from '../lib/printSummaryTable';
 import { selectSpacedAdoptionDays, resolveAdoptionShortage } from '../lib/spacedAdoptionDays';
@@ -81,6 +88,7 @@ import {
   Sparkles,
   HelpCircle,
   RotateCcw,
+  RefreshCw,
   Wand2,
   Users
 } from 'lucide-react';
@@ -89,7 +97,6 @@ import {
   collection, 
   query, 
   where, 
-  getDocs, 
   documentId,
   doc,
   getDoc,
@@ -171,6 +178,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
   const [isLoading, setIsLoading] = useState(true);
   const [monthlyReadError, setMonthlyReadError] = useState('');
+  const [lastSummaryRead,setLastSummaryRead]=useState<{scope:string;at:number}|null>(null);
+  const [planPresence,setPlanPresence]=useState<{scope:string;children:Record<string,Record<string,boolean>>}>({scope:'',children:{}});
   const monthlyReadInFlight = useRef('');
   const isMobile=useIsMobile();
   const officeNavigation=React.useContext(OfficeNavigationContext);
@@ -222,7 +231,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   const [transferRequest,setTransferRequest]=useState<{book:'implementation'|'professional';direction:'export'|'import'}|null>(null);
   const [professionalExcelImportOpen,setProfessionalExcelImportOpen]=useState(false);
   const [managerSettingsOffice,setManagerSettingsOffice]=useState<{id:string;name:string}|null>(null);
-  const [settingsTab, setSettingsTab] = useState<'table' | 'implementation' | 'professional' | 'office'>(authorShortcut?'implementation':'table');
+  const [settingsTab, setSettingsTab] = useState<'table' | 'implementation' | 'professional' | 'force' | 'office'>(authorShortcut?'implementation':'table');
   const [implementationDraft, setImplementationDraft] = useState({ implementationCreator: '', implementationYear: '', implementationMonth: '', implementationDay: '' });
   const [inheritedMonthlySettings, setInheritedMonthlySettings] = useState<Record<string, unknown>>({});
   const [implementationSettingsKey, setImplementationSettingsKey] = useState('');
@@ -248,7 +257,18 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
   // 各児童の選択された日（day: 1〜31 の Set）
   const [completedChildren,setCompletedChildren]=useState<{scope:string;ids:Set<string>}>({scope:'',ids:new Set()});
-  const [registeredChildren,setRegisteredChildren]=useState<{scope:string;ids:Set<string>}>({scope:'',ids:new Set()});
+  const [registeredChildren,setRegisteredChildren]=useState<{scope:string;ids:Set<string>;generation:number}>({scope:'',ids:new Set(),generation:0});
+  useEffect(()=>{
+    const scope=selectedOfficeId+'_'+currentMonth;
+    const changed=(event:Event)=>{
+      const {officeId,index}=(event as CustomEvent<{officeId:string;index:MonitoringIndex}>).detail;
+      if(officeId!==selectedOfficeId||!index.months[currentMonth])return;
+      setRegisteredChildren(previous=>previous.scope===scope&&previous.generation>index.generation?previous:
+        {scope,ids:new Set(index.months[currentMonth]),generation:index.generation});
+    };
+    window.addEventListener(MONITORING_CHANGED,changed);
+    return()=>window.removeEventListener(MONITORING_CHANGED,changed);
+  },[selectedOfficeId,currentMonth]);
   const [selectedDaysMap, setSelectedDaysMap] = useState<Record<string, Set<number>>>({});
   const [savedSelectedDaysMap, setSavedSelectedDaysMap] = useState<Record<string, Set<number>>>({});
   const [isSavingAdoptions, setIsSavingAdoptions] = useState(false);
@@ -373,7 +393,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   useEffect(() => {
     const fetchStaffList = async () => {
       try {
-        const snap = await getDocs(collection(db, 'staff'));
+        const snap = await readStaffDirectory();
         const list: StaffMember[] = [];
         let colorIdx = 0;
 
@@ -486,26 +506,31 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     }
   }, [assignedStaffMap, selectedOfficeId, currentMonth,isSavingStaffAssignments,staffAssignmentLoadedScope]);
 
-  const deferredTree=useRef(createDeferredTreeReader(getMonthlyTreeCommunications));
+  const deferredTree=useRef(createDeferredTreeReader(readSupportTreeDates));
   const copyGoals=useRef<{key:string;value:ReturnType<typeof loadCopySupportGoals>}|null>(null);
   const tableTreeSources=useRef<{scope:string;records:TreeSourceRecord[]}>({scope:'',records:[]});
   // ---- 全児童のツリー通信を一括コピー（療育結果が未記入のもののみ） ----
   const getAllTreeCommunicationsText = async () => {
     const scope=selectedOfficeId+'_'+currentMonth;
     const groups:{id:string;lines:string[]}[]=[];
-    const loadedTexts:Record<string,Record<string,string>>={},loadedFutures:Record<string,Record<string,string>>={};
+    const loadedTexts:Record<string,Record<string,string>>={};
 
     await Promise.all(childrenData.map(async (child) => {
       if (!child.id) return;
       
-      let childTexts = {...mergedData.treeCommTexts[child.id],...clinicalRuntime.fieldMap(selectedOfficeId,child.id,currentMonth,'body')};
+      let childTexts:Record<string,string>={};
       const childReports = mergedData.dailyReports[child.id] || {};
       const adoptedDates=new Set([...(selectedDaysMap[child.id]||[])].map(day=>monthNum+'月'+day+'日'));
       const attendance=new Set(Object.entries(mergedData.attendance[child.id]||{}).filter(([,entry])=>entry.officeId===selectedOfficeId&&!entry.isAbsent&&!entry.isWaitlist).map(([date])=>date));
       const needed=[...adoptedDates].filter(date=>attendance.has(date)&&!(childReports[date]?.archived!==true&&childReports[date]?.content?.resultInfo?.trim()));
-      if(needed.length){const records=await deferredTree.current.load(child.id,selectedOfficeId,currentMonth,treeRequestDates(currentMonth,needed));if(adoptionScope.current!==scope)throw new Error('対象月または事業所が変わりました。');childTexts={...childTexts,...collectOfficeTreeTexts(tableTreeSources.current.scope===scope?tableTreeSources.current.records:[],records,child,selectedOfficeId,currentMonth,attendance)};loadedTexts[child.id]=childTexts;loadedFutures[child.id]=collectOfficeFuturePlans(tableTreeSources.current.scope===scope?tableTreeSources.current.records:[],records,child,selectedOfficeId,currentMonth,attendance);}
-      childTexts={...childTexts,...clinicalRuntime.fieldMap(selectedOfficeId,child.id,currentMonth,'body')};
-      const sourceRows=Object.entries(childReports).map(([date,report])=>({...report,date,content:{...report.content,externalInfo:childTexts[date]??report.content?.externalInfo??''}}));
+      if(needed.length){
+        const dates=treeRequestDates(currentMonth,needed);
+        const records=await deferredTree.current.load(child.id,selectedOfficeId,currentMonth,dates);
+        if(adoptionScope.current!==scope)throw new Error('対象月または事業所が変わりました。');
+        childTexts=supportTreeTextsForDates(tableTreeSources.current.scope===scope?tableTreeSources.current.records:[],records,child,selectedOfficeId,currentMonth,dates);
+        loadedTexts[child.id]=childTexts;
+      }
+      const sourceRows=Object.entries(childReports).map(([date,report])=>({...report,date,content:{...report.content,externalInfo:childTexts[date]??''}}));
       const childRowsText=adoptedTreeCommunications(currentMonth,sourceRows,childTexts,attendance,adoptedDates,true).map(item=>'- '+item.date+': '+item.text);
 
       if (childRowsText.length > 0) {
@@ -514,7 +539,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     }));
 
     if(adoptionScope.current!==scope)throw new Error('対象月または事業所が変わりました。');
-    if(Object.keys(loadedTexts).length)setMergedData(previous=>({...previous,treeCommTexts:{...previous.treeCommTexts,...loadedTexts},treeCommFutures:{...previous.treeCommFutures,...loadedFutures}}));
+    if(Object.keys(loadedTexts).length)setMergedData(previous=>({...previous,treeCommTexts:{...previous.treeCommTexts,...loadedTexts}}));
     if(!groups.length)return '';
     groups.sort((a,b)=>a.id.localeCompare(b.id));
     const goalKey=scope+':'+groups.map(group=>group.id).join(',');
@@ -577,7 +602,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
             appendDocumentAudit(batch,{officeId:selectedOfficeId,book:'implementation',childId,month:currentMonth,operation:'療育結果の一括登録'},[{date:dateKey,field:'療育を行った結果',action:'変更'}]);
             batch.update(existingRef, payload);
           } else {
-            const newRef = doc(collection(db, 'daily_reports'));
+            const newRef = doc(db,'daily_reports',supportDailyIdentity(selectedOfficeId,childId,formattedDate));
             payload.createdAt = serverTimestamp();
             
             const externalInfo = childTexts[dateKey] || "";
@@ -620,9 +645,11 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   const [tableReadReport,setTableReadReport]=useState<TableReadReport|null>(null);
   const childrenForReads=useRef(childrenData);childrenForReads.current=childrenData;
   const childrenReadKey=JSON.stringify(childrenData.map(child=>[child.id,child.offices]));
-  const fetchData = useCallback(async () => {
+  const debugPresence=debugPlanPresenceEnabled(import.meta.env.MODE,window.location.hostname,db.app.options.projectId,selectedOfficeId,currentMonth);
+  const fetchData = useCallback(async (mode:'cached'|'refresh'|'settings'|'return'='cached') => {
     const childrenData=childrenForReads.current;
-    if (childrenData.length === 0) { setIsLoading(false); setMonthlyReadError(''); return; }
+    const owner=auth.currentUser;
+    if (!owner||!selectedOfficeId||childrenData.length === 0) { setIsLoading(false); setMonthlyReadError(''); return; }
     const readScope = `${selectedOfficeId}_${currentMonth}`;
     if (monthlyReadInFlight.current === readScope) return;
     monthlyReadInFlight.current = readScope;
@@ -630,27 +657,43 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     setIsLoading(true);
     
     const readMeter=createTableReadMeter(selectedOfficeId,currentMonth);
+    const session=summaryReadSession(owner,selectedOfficeId,currentMonth);
+    const fresh=mode==='refresh'||!session.lastUpdated;
+        const completionChange=session.waitingCompletion;
+    const communicationChange=session.waitingCommunication;
+    const localPresencePreview=debugPresence||localPlanPresencePreviewEnabled(import.meta.env.DEV,[db.app.options.projectId||'',owner.uid,selectedOfficeId,currentMonth],window.location.search);
+    const presenceSource=localPresencePreview?'saved-plans-local-preview':'saved-plans-v2';
     readMeter.skip('ツリー通信（初期取得なし）');
-    const readDocs=(key:string,request:Query)=>readMeter.measure('日報・出席',getSynchronizedDocs(`${readScope}:${key}`,request));
+    const readDocs=(key:string,request:Query)=>readMeter.measure('日報・出席',getSynchronizedDocs(`${readScope}:${key}`,request,true));
     const readDoc=((request:any)=>readMeter.measure('完了状態・表設定',getDoc(request))) as typeof getDoc;
+    const useSource=async <T,>(key:Parameters<SummaryReadSession['sources']['get']>[0],read:()=>Promise<T>,reload=false):Promise<T>=>{
+      if(!fresh&&!reload&&session.sources.has(key)){
+        readMeter.reuse(key.startsWith('attendance')?'出席元の日誌':'完了状態・表設定');
+        return session.sources.get(key) as T;
+      }
+      const value=await read();
+      if(auth.currentUser!==owner)throw new Error('ログイン状態が変わりました。');
+      session.sources.set(key,value);
+      return value;
+    };
     try {
-      // 1. daily_reports の一括取得
-      const dailyQuery = query(
-        collection(db, 'daily_reports'),
-        where('planMonth', '==', currentMonth),
-        where('officeId', '==', selectedOfficeId)
-      );
-      const [dailySnap,completionSnap,planSnap]=await Promise.all([
-        measureRead('実施状況・当月の日報',readDocs('daily_reports',dailyQuery)),
-        measureRead('実施状況・当月の完了状態',readDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth)))),
-        getMonitoringPlans(selectedOfficeId),
+      const [dailyDocs,completionSnap,registered,presence]=await Promise.all([
+        readSummaryDaily(session,selectedOfficeId,currentMonth,mode==='refresh',readMeter),
+        useSource('completion',()=>measureRead('実施状況・当月の完了状態',readDoc(doc(db,...implementationCompletionPath(selectedOfficeId,currentMonth)))),!!completionChange),
+        useSource('monitoring',()=>getRegisteredMonitoringMonth(selectedOfficeId,currentMonth)),
+        // A ready index costs one document and must see saves from other devices on return.
+        // Unprepared months retain the existing cache until explicit refresh or a local save.
+        useSource(presenceSource,()=>readMeter.measure('保存済みの今後の予定',readSummaryPlanPresence(selectedOfficeId,currentMonth,{allowLocalPreview:localPresencePreview})),!!communicationChange||localPresencePreview||(session.sources.get(presenceSource) as {indexed?:boolean}|undefined)?.indexed===true),
       ]);
+      if(auth.currentUser!==owner)return;
+      if(session.waitingCompletion===completionChange)session.waitingCompletion=0;
+      if(session.waitingCommunication===communicationChange)session.waitingCommunication=0;
       if(adoptionScope.current===readScope)setCompletedChildren({scope:readScope,ids:completedImplementationChildren(completionSnap.exists()?completionSnap.data():null)});
-      readMeter.skip('有効な本案（通知の取得結果を共有）');
-      if(adoptionScope.current===readScope)setRegisteredChildren({scope:readScope,ids:registeredImplementationChildren(planSnap.map(record=>({id:record.id,data:{...record,status:'final'}})),childrenData,selectedOfficeId,currentMonth)});
+      if(adoptionScope.current===readScope)setPlanPresence({scope:readScope,children:presence.children});
+      if(adoptionScope.current===readScope)setRegisteredChildren(previous=>previous.scope===readScope&&previous.generation>registered.generation?previous:{scope:readScope,...registered});
       
       const reportsGrouped: Record<string, Record<string, any>> = {};
-      const dailyRecords=dailySnap.docs.map(record=>({id:record.id,data:record.data()}));
+      const dailyRecords=dailyDocs.map(record=>({id:record.id,data:record.data()}));
       for(const child of childrenData){
         if(!child.id)continue;
         const grouped=groupSupportDailyRecords(dailyRecords.filter(record=>record.data.childId===child.id),child,selectedOfficeId,currentMonth);
@@ -668,22 +711,22 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       const endPathPrefixed = `${selectedOfficeId}_${currentMonth}-31`;
 
       const [reportsSnap1, reportsSnap2] = await Promise.all([
-        readDocs('reports:legacy',query(
+        useSource('attendance-legacy',()=>measureRead('実施状況・出席元の日誌',readDocs('reports:legacy',query(
           collection(db, 'reports'),
           where(documentId(), '>=', startPath),
           where(documentId(), '<=', endPath)
-        )),
-        selectedOfficeId ? readDocs('reports:office',query(
+        ))),mode==='return'),
+        useSource('attendance-office',()=>measureRead('実施状況・出席元の日誌',readDocs('reports:office',query(
           collection(db, 'reports'),
           where(documentId(), '>=', startPathPrefixed),
           where(documentId(), '<=', endPathPrefixed)
-        )) : Promise.resolve(null)
+        ))),mode==='return'),
       ]);
+      if(auth.currentUser!==owner||adoptionScope.current!==readScope)return;
 
       const treeCommTextMap: Record<string, Record<string, string>> = {};
       const treeCommFutureMap: Record<string, Record<string, string>> = {};
       const treeCommFutureUpdatedAtMap: Record<string, Record<string, string>> = {};
-      const treeCommTextUpdatedAtMap: Record<string, Record<string, string>> = {};
       const attendanceDataMap: Record<string, Record<string, AttendanceInfo>> = {};
       
       const processReportSnap = (snap: any) => {
@@ -765,18 +808,6 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                 }
               }
 
-              if (childResult.D) {
-                const existingText = treeCommTextMap[child.id]?.[dateKey];
-                const existingUpdate = treeCommTextUpdatedAtMap[child.id]?.[dateKey] || "";
-                if (!existingText || !existingUpdate || updatedAtStr >= existingUpdate) {
-                  if (!treeCommTextMap[child.id]) treeCommTextMap[child.id] = {};
-                  treeCommTextMap[child.id][dateKey] = childResult.D;
-
-                  if (!treeCommTextUpdatedAtMap[child.id]) treeCommTextUpdatedAtMap[child.id] = {};
-                  treeCommTextUpdatedAtMap[child.id][dateKey] = updatedAtStr;
-                }
-              }
-
               // reports の results[child.id].futurePlan / future_plan
               const repFuture = childResult.futurePlan || childResult.future_plan;
               if (repFuture) {
@@ -820,30 +851,13 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       });
 
       // 既存の daily_reports から正式採用行 (archived !== true かつ 出席日) を初期選択状態にする
-      const initialSelected: Record<string, Set<number>> = {};
-      Object.entries(reportsGrouped).forEach(([cId, dateReports]) => {
-        initialSelected[cId] = new Set<number>();
-        Object.entries(dateReports).forEach(([dStr, rep]) => {
-          if (rep.archived !== true) {
-            const m = dStr.match(/(\d+)日/);
-            if (m) {
-              const dayNum = parseInt(m[1], 10);
-              // 出席予定日（かつ欠席・キャンセル待ちでない日）のみを採用選択に含める
-              const att = attendanceDataMap[cId]?.[dStr];
-              const isAttending = !!(att && att.officeId === selectedOfficeId && !att.isAbsent && !att.isWaitlist);
-              if (isAttending) {
-                initialSelected[cId].add(dayNum);
-              }
-            }
-          }
-        });
-      });
+      const initialSelected=adoptedSupportDays(reportsGrouped,attendanceDataMap,selectedOfficeId);
       setSelectedDaysMap(initialSelected);
       setSavedSelectedDaysMap(initialSelected);
 
       // 4. 事業所サマリー設定の取得
       try {
-        const settingsSnap = await readDoc(doc(db, 'officeSummarySettings', selectedOfficeId));
+        const settingsSnap = await useSource('settings',()=>readDoc(doc(db, 'officeSummarySettings', selectedOfficeId)),mode==='settings');
         if (adoptionScope.current !== readScope) return;
         if (settingsSnap.exists()) {
           const data = settingsSnap.data();
@@ -873,6 +887,10 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     tableOrientation: 'children-columns' as SummaryTableOrientation,
           });
         }
+        if(fresh)session.lastUpdated=Date.now();
+        if(auth.currentUser===owner&&adoptionScope.current===readScope){
+          setLastSummaryRead({scope:readScope,at:session.lastUpdated});
+        }
       } catch (err) {
         console.error("Error fetching summary settings:", err);
         throw err;
@@ -885,20 +903,34 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       if (adoptionScope.current === readScope) setIsLoading(false);
       if (monthlyReadInFlight.current === readScope) monthlyReadInFlight.current = '';
     }
-  }, [currentMonth, selectedOfficeId, childrenReadKey, year, month]);
+  }, [currentMonth, selectedOfficeId, childrenReadKey, year, month, debugPresence]);
 
   useEffect(() => {
-    fetchData();
+    // 表を開いた時と対象の切替時に出席を確認する。タブやウィンドウの再フォーカスでは更新しない。
+    void fetchData('return');
   }, [fetchData]);
+
+  useEffect(()=>{
+    const changed=(event:Event)=>{
+      const {officeId,month}=(event as CustomEvent<SummaryWriteChange>).detail;
+      if(officeId===selectedOfficeId&&month===currentMonth&&!adoptionSaveInFlight.current)void fetchData();
+    };
+    window.addEventListener(SUMMARY_SAVED,changed);
+    return()=>window.removeEventListener(SUMMARY_SAVED,changed);
+  },[selectedOfficeId,currentMonth,fetchData]);
 
   useEffect(() => {
     if (!isSettingsOpen && settingsDataChanged) {
       setSettingsDataChanged(false);
-      void fetchData();
+      void fetchData('settings');
     }
   }, [isSettingsOpen, settingsDataChanged, fetchData]);
 
   // 採用日は緑枠、出席予定は〇、今後の予定ありは◎を優先表示
+  const knownPlanPresence=(childId:string,day:number)=>{
+    if(planPresence.scope!==adoptionScope.current)return undefined;
+    return planPresence.children[childId]?.[currentMonth+'-'+String(day).padStart(2,'0')];
+  };
   const getCellDetails = (childId: string, day: number) => {
     const dateKey = `${monthNum}月${day}日`;
     
@@ -917,7 +949,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
     const futurePlan = report?.content?.futurePlan || treeFuture || "";
     const externalInfo = report?.content?.externalInfo || treeText || "";
 
-    const hasFuture = futurePlan.trim() !== "";
+    const hasFuture = isRelevantDay&&(knownPlanPresence(childId,day)??(futurePlan.trim()!==""));
     const hasTree = externalInfo.trim() !== "" && isRelevantDay;
 
     const isAdopted = isAttending && (selectedDaysMap[childId]?.has(day) ?? false);
@@ -1176,7 +1208,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
           const isAttending = !!(att && att.officeId === selectedOfficeId && !att.isAbsent && !att.isWaitlist);
           const report = mergedData.dailyReports[cId]?.[dateKey];
           const hasResult = !!(report?.content?.resultInfo?.trim());
-          const hasFuture = !!(report?.content?.futurePlan?.trim() || mergedData.treeCommFutures[cId]?.[dateKey]?.trim());
+          const hasFuture = knownPlanPresence(cId,day)??!!(report?.content?.futurePlan?.trim()||mergedData.treeCommFutures[cId]?.[dateKey]?.trim());
           const hasTree = !!(report?.content?.externalInfo?.trim() || mergedData.treeCommTexts[cId]?.[dateKey]?.trim());
 
           const dObj = new Date(year, month - 1, day);
@@ -1342,8 +1374,8 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
           if (isSelected) {
             // 正式採用対象
             if (existingReport && existingReport.id) {
-              if ((existingReport.sourceRecords||[existingReport]).some((record:any)=>record.archived === true)) {
-                const targets=(existingReport.sourceRecords||[existingReport]).filter((record:any)=>record.archived===true);
+              if (existingReport.archived === true) {
+                const targets=[existingReport];
                 for(const target of targets){
                 const docRef = doc(db, 'daily_reports', target.id);
                 addOperation((b) => {
@@ -1354,11 +1386,11 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                   appendDocumentAudit(b,{officeId:selectedOfficeId,book:'implementation',childId:cId,month:currentMonth,operation:'採用日変更'},[{date:dateKey,field:'採用日',action:'採用'}]);
                 },2);
                 }
-                reportUpdates[cId][dateKey] = { ...existingReport, archived: false,sourceRecords:(existingReport.sourceRecords||[existingReport]).map((record:any)=>({...record,archived:false})) };
+                reportUpdates[cId][dateKey] = { ...existingReport, archived: false,sourceRecords:(existingReport.sourceRecords||[existingReport]).map((record:any)=>record.id===existingReport.id?{...record,archived:false}:record) };
               }
             } else {
               // 既存ドキュメントがないが正式採用として選択された日 -> 新規作成
-              const newDocRef = doc(collection(db, 'daily_reports'));
+              const newDocRef = doc(db,'daily_reports',supportDailyIdentity(selectedOfficeId,cId,formattedDate));
               const treeText = mergedData.treeCommTexts[cId]?.[dateKey] || "";
               const treeFuture = mergedData.treeCommFutures[cId]?.[dateKey] || "";
 
@@ -1502,29 +1534,29 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
   };
 
   refreshClinical.current=()=>{void fetchData();};
-  const sharedFutureTasks=useFuturePlanTaskSharing(allChildrenData.flatMap(child=>{
-    if(!child.id)return [];
-    const entries=mergedData.attendance[child.id]||{};
-    const attendance=new Set(Object.keys(entries).filter(date=>entries[date].officeId===selectedOfficeId&&!entries[date].isAbsent&&!entries[date].isWaitlist));
-    return [futurePlanTaskScope({officeId:selectedOfficeId,month:currentMonth,childId:child.id,childName:child.fullName,
-      staffIdHint:assignedStaffMap[child.id]||'',attendance,
-      adoptedDates:child.archived?[]:[...(savedSelectedDaysMap[child.id]||[])].map(day=>monthNum+'月'+day+'日'),
-      rows:Object.values(mergedData.dailyReports[child.id]||{}).flatMap(report=>report.sourceRecords||[report]),futures:mergedData.treeCommFutures[child.id]||{}})];
-  }),!isLoading&&!monthlyReadError&&!isSavingAdoptions&&!isSavingStaffAssignments&&tableTreeSources.current.scope===adoptionScope.current&&staffAssignmentLoadedScope===adoptionScope.current);
-
-  if (monthlyReadError) return <div role="alert" className="mx-auto mt-8 max-w-xl space-y-4 rounded-2xl border border-rose-200 bg-rose-50 p-6 text-rose-900">
+  const lastRead=lastSummaryRead?.scope===adoptionScope.current?lastSummaryRead.at:0;
+  if (monthlyReadError&&!lastRead) return <div role="alert" className="mx-auto mt-8 max-w-xl space-y-4 rounded-2xl border border-rose-200 bg-rose-50 p-6 text-rose-900">
     <h2 className="font-bold">実施状況を読み込めませんでした</h2><TableReadUsage loading={isLoading} report={tableReadReport?.officeId===selectedOfficeId&&tableReadReport.month===currentMonth?tableReadReport:null}/><p className="text-sm leading-relaxed">{monthlyReadError}</p>
-    <button type="button" disabled={isLoading} onClick={() => void fetchData()} className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm disabled:opacity-50">再試行</button>
+    <button type="button" disabled={isLoading} onClick={() => void fetchData('refresh')} className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm disabled:opacity-50">再試行</button>
+  </div>;
+
+  const refreshSummaryButton=<div className="flex items-center gap-2 print:hidden">
+    <button type="button" disabled={isLoading||isSavingAdoptions||isSavingStaffAssignments} onClick={()=>void fetchData('refresh')}
+      className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+      <RefreshCw size={16} className={isLoading?'animate-spin':''}/>更新
+    </button>
+    {!!lastRead&&<span className="whitespace-nowrap text-xs text-slate-500">最終取得 {new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(lastRead)}</span>}
   </div>;
 
   return (
     <div className="flex flex-col h-full gap-3">
-      {sharedFutureTasks.error&&<div role="alert" className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">{sharedFutureTasks.error}<button type="button" onClick={sharedFutureTasks.retry} className="min-h-10 rounded-xl border border-amber-200 bg-white px-3">再試行</button></div>}
+      {monthlyReadError&&<p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900">更新できませんでした。{monthlyReadError}</p>}
       {mobileHeaderSlot&&createPortal(<div className="flex min-h-11 items-center gap-2 pb-2">
         <button type="button" aria-label="児童一覧に戻る" onClick={()=>navigate('/')} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"><ArrowLeft size={20}/></button>
         <h2 className="min-w-0 flex-1 text-sm font-bold text-slate-800">月間支援実施状況一覧</h2>
         <button type="button" aria-label="実施状況の設定" title="実施状況の設定" onClick={()=>{setSettingsTab('table');setImplementationTab('author');setIsSettingsOpen(true);}} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50"><SettingsIcon size={20}/></button>
       </div>,mobileHeaderSlot)}
+      {mobileHeaderSlot&&isMobile&&refreshSummaryButton}
       {/* 上部ヘッダー */}
       <div className="summary-desktop-header flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white px-5 py-3 rounded-2xl border border-slate-200/80 shadow-sm shrink-0">
         <div className="flex items-center gap-3">
@@ -1544,6 +1576,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
         {/* 月切替コントロールとアクション */}
         <div className="flex flex-wrap items-center gap-2.5">
+          {!isMobile&&refreshSummaryButton}
           <div className="relative" onKeyDown={event => {
             if (event.key === 'Escape' && isMonthlyTasksOpen) {
               event.preventDefault(); setIsMonthlyTasksOpen(false);
@@ -1673,6 +1706,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
       </div>
 
       <TableReadUsage loading={isLoading} report={tableReadReport?.officeId===selectedOfficeId&&tableReadReport.month===currentMonth?tableReadReport:null}/>
+      {debugPresence&&<p role="status" className="rounded-xl bg-amber-50 px-4 py-2 text-xs text-amber-900">検証版です。保存すると実際の記録が変わります。旧版で入力した予定は◎に反映されない場合があります。</p>}
       {orderPreferenceError&&<p role="alert" className="rounded-xl bg-rose-50 px-4 py-2 text-sm text-rose-700">{orderPreferenceError}</p>}
       {adoptionSaveError && <p role="alert" className="rounded-xl bg-rose-50 px-4 py-2 text-xs text-rose-700">{adoptionSaveError}</p>}
 
@@ -2374,13 +2408,13 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
             <div role="tablist" aria-label="実施状況の設定カテゴリ" className="flex shrink-0 overflow-x-auto border-b border-slate-200 bg-white px-4" onKeyDown={event => {
               if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
                 event.preventDefault();
-                const tabs = ['table', 'implementation','professional','office'] as const;
+                const tabs = ['table', 'implementation','professional','force','office'] as const;
                 const next = tabs[(tabs.indexOf(settingsTab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
                 setSettingsTab(next);
                 document.getElementById(`summary-settings-tab-${next}`)?.focus();
               }
             }}>
-              {([['table', '表の設定'], ['implementation', '専門的支援実施計画の設定'],['professional','個別支援計画書の設定'],['office','事業所設定']] as const).map(([value, label]) => (
+              {([['table', '表の設定'], ['implementation', '専門的支援実施計画の設定'],['professional','個別支援計画書の設定'],['force','強行シートの設定'],['office','事業所設定']] as const).map(([value, label]) => (
                 <button key={value} id={`summary-settings-tab-${value}`} type="button" role="tab" aria-selected={settingsTab === value} aria-controls={`summary-settings-panel-${value}`} tabIndex={settingsTab === value ? 0 : -1}
                   onClick={() => setSettingsTab(value)} className={`shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${settingsTab === value ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
                   {label}
@@ -2399,6 +2433,10 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
                   <div className="px-4 py-3"><DropdownSelect label={officeName} value={selectedOfficeId} options={offices.map(office=>({value:office.id,label:office.name}))} onChange={id=>{if(id!==selectedOfficeId){setIsSettingsOpen(false);onOfficeChange(id);}}}/></div>
                 </SettingsGroup>
               <div className="mt-6"><ImplementationDeadlineSettings officeId={selectedOfficeId}/></div>
+              </div>
+              <div role="tabpanel" id="summary-settings-panel-force" aria-labelledby="summary-settings-tab-force" hidden={settingsTab!=='force'} className="mx-auto w-full max-w-3xl">
+                {settingsTab==='force'&&selectedOfficeId&&<ForceAuthorSettings key={selectedOfficeId+'_'+currentMonth}
+                  officeId={selectedOfficeId} officeName={officeName} month={currentMonth}/>}
               </div>
               <div role="tabpanel" id="summary-settings-panel-implementation" aria-labelledby="summary-settings-tab-implementation" hidden={settingsTab !== 'implementation'}>
                 <div className="mx-auto w-full max-w-3xl space-y-6">
@@ -2431,6 +2469,7 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
 
               <div role="tabpanel" id="summary-settings-panel-table" aria-labelledby="summary-settings-tab-table" hidden={settingsTab !== 'table'} className="mx-auto w-full max-w-5xl">
 <div className="grid items-start gap-6 md:grid-cols-[180px_minmax(0,1fr)]"><nav aria-label="表の設定項目" className="sticky top-0 z-10 flex flex-wrap gap-2 rounded-2xl bg-slate-100 p-2 md:block md:space-y-2"><button type="button" onClick={()=>scrollTableSetting('direction')} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 shadow-xs transition-colors hover:border-green-300 hover:bg-green-50 hover:text-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 md:w-full">表の表示方向</button><button type="button" onClick={()=>scrollTableSetting('staff')} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 shadow-xs transition-colors hover:border-green-300 hover:bg-green-50 hover:text-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 md:w-full">担当スタッフ欄の表示</button><button type="button" onClick={()=>scrollTableSetting('calculation')} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 shadow-xs transition-colors hover:border-green-300 hover:bg-green-50 hover:text-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 md:w-full">採用日の計算方法</button><button type="button" onClick={()=>scrollTableSetting('children')} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 shadow-xs transition-colors hover:border-green-300 hover:bg-green-50 hover:text-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 md:w-full">児童の表示</button><button type="button" onClick={()=>scrollTableSetting('focus')} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 shadow-xs transition-colors hover:border-green-300 hover:bg-green-50 hover:text-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 md:w-full">フォーカス表示</button><button type="button" onClick={()=>scrollTableSetting('rows')} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 shadow-xs transition-colors hover:border-green-300 hover:bg-green-50 hover:text-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 md:w-full">日数行の表示・非表示</button><button type="button" onClick={()=>scrollTableSetting('individual')} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 shadow-xs transition-colors hover:border-green-300 hover:bg-green-50 hover:text-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 md:w-full">個別療育の日</button><button type="button" onClick={()=>scrollTableSetting('holidays')} className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 py-2 text-left text-sm text-slate-700 shadow-xs transition-colors hover:border-green-300 hover:bg-green-50 hover:text-green-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 md:w-full">休みの日（非稼働日）</button></nav><div className="min-w-0 space-y-6">
+                <SettingsGroup id="summary-table-read-counter" title="このブラウザの表示"><ReadCounterSetting/></SettingsGroup>
                 <SettingsGroup id="summary-table-direction" title="表の表示方向">
                   {([['children-columns', '児童を横に並べる（日付は縦）'], ['children-rows', '児童を縦に並べる（日付は横）']] as const).map(([value, label]) => (
                     <label key={value} className={settingsRowClass}>{label}<input type="radio" name="summary-table-orientation" checked={tempSettings.tableOrientation === value} onChange={() => setTempSettings(prev => ({ ...prev, tableOrientation: value }))} className="shrink-0 accent-green-600" /></label>

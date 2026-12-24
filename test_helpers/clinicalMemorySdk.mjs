@@ -12,6 +12,7 @@ function seed() {
     const record = { scope, ...scope, month: '2026-12', revision: 1, fields: { body: '12月1日は計算プリントに取り組みました。', futurePlan: '' } };
     return {
         'offices/demo-office': { name: '共通保存のローカル検証事業所' },
+        'professionalPlans/demo-child_2026-10_final_demo-office': {officeId:scope.officeId,childId:scope.childId,status:'final',startMonth:'2026-10',createdAt:'2026-10-01',managerName:'検証職員'},
         'children/demo-child': child,
         'children/demo-child-b': { id: 'demo-child-b', name: 'テスト児童B', lastName: 'テスト', firstName: '児童B', officeId: 'demo-office' },
         'staff/local-diary-staff': { name: '検証職員', email: auth.currentUser.email, officeId: 'demo-office', role: '管理者', iconColor: '#16a34a' },
@@ -82,6 +83,7 @@ function querySnapshot(reference, state) {
         if (c.op === '<=') return value <= c.value;
         if (c.op === '>') return value > c.value;
         if (c.op === '<') return value < c.value;
+        if (c.op === 'in') return c.value.includes(value);
         if (c.op === 'array-contains') return value?.includes(c.value);
         throw new Error(`ローカルSDK未対応の条件：${c.op}`);
     });

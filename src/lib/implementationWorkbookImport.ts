@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import {supportDailyIdentity} from './supportDailyIdentity';
 import {parseSheetRecords} from './implementationExcelSheet';
 import {previewTransfer} from './documentTransfer';
 import type {TransferScope} from './documentTransfer';
@@ -88,7 +89,7 @@ export function implementationSheetRecords(sheet:ImplementationSheet, month:stri
     days.add(day);
     const saved = existing.filter(row => row.kind === 'daily_reports' && row.data.date?.slice(0,10) === date);
     if (saved.length > 1) throw new Error(`${date}の登録済み記録が複数あります。`);
-    const id = saved[0]?.id || 'excel~' + [officeId,child.id,date].map(encodeURIComponent).join('~');
+    const id = saved[0]?.id || supportDailyIdentity(officeId,child.id!,date);
     return {...base, kind:'daily_reports', id, data:{date, staffId, staffName, content:{
       supportContent:record.supportContent, resultInfo:record.resultInfo, isVerified:false,
       ...(record.futurePlan ? {futurePlan:record.futurePlan} : {}),

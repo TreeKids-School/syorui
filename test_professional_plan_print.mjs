@@ -19,7 +19,8 @@ const hours={key:'hours',label:'利用時間',childName:'テスト児童',office
 const documents=[{...doc,key:'draft',label:'計画書（案）',plan:{...plan,status:'draft'}},doc,hours];const all=engine.professionalPrintHtml(documents,settings);assert.equal((all.match(/<main class="paper /g)||[]).length,3);assert.ok(all.includes('4時間00分'));assert.ok(all.includes('1時間00分'));assert.ok(all.includes('延長理由'));assert.ok(all.includes('break-after:page'));assert.ok(all.includes('(案)個別支援計画書'));
 const office=load('src/lib/officeUtils.ts'),scope=load('src/lib/excelExportOfficeScope.ts',{'./officeUtils':office}),attendance=load('src/lib/supportOfficeAttendance.ts',{'./excelExportOfficeScope':scope});
 const support=load('src/lib/supportImplementationPrint.ts',{'./supportContentOptions':load('src/lib/supportContentOptions.ts'),'./printPreview':preview,'./supportOfficeAttendance':attendance});
-const {SupportImplementationPrintSettings}=load('src/components/SupportImplementationPrintSettings.tsx',{'./ViewportModal':{ViewportModal:props=>React.createElement('div',props)},'../lib/supportImplementationPrint':support,'../lib/professionalPlanPrint':engine});
+const force=load('src/lib/forceSheetPrint.ts',{'./printPreview':preview,'./supportImplementationPrint':support});
+const {SupportImplementationPrintSettings}=load('src/components/SupportImplementationPrintSettings.tsx',{'./ViewportModal':{ViewportModal:props=>React.createElement('div',props)},'../lib/supportImplementationPrint':support,'../lib/professionalPlanPrint':engine,'../lib/forceSheetPrint':force});
 const modal=renderToStaticMarkup(React.createElement(SupportImplementationPrintSettings,{professionalDocuments:documents,onClose:()=>{}}));assert.ok(modal.includes('固定レイアウト（A4横）'));assert.ok(!modal.includes('文字サイズをまとめて調整'));assert.ok(!modal.includes('複数選択モード'));assert.ok(modal.includes('height:630mm'));assert.ok(!modal.includes('印刷は最大6日分です'));
 console.log('PASS: A4横281×194mmを使う固定レイアウト、全項目・5領域・署名保持、案/本案/利用時間の3枚、共通の複数選択付き印刷設定、元データ保持とHTML安全性');
 
@@ -64,3 +65,28 @@ assert.ok(draftDateHtml.includes('data-cell="draft:signDate"'));assert.ok(!draft
 assert.ok(engine.professionalPrintCells(documents,finalDateSettings).some(field=>field.key==='final:signDate'));
 assert.ok(modal.includes('本案に日付を表示'));assert.ok(modal.includes('案に日付を表示'));
 console.log('PASS: independently toggle final/draft signature dates, manager-side placement and shared preview/print settings');
+
+const forceDocument={childName:'テスト児童',officeName:'テスト事業所',createdDate:'2026-12-15',serviceDate:'2026-12-16',
+ authorName:'作成者',serviceStaffName:'提供者',notes:'特記 <記号>',rows:Array.from({length:7},(_,index)=>
+   ({id:'row-'+index,time:'10:00',activity:'活動',stepContent:'手順'+index,observation:'様子'+index}))};
+const forceModal=renderToStaticMarkup(React.createElement(SupportImplementationPrintSettings,{forceDocument,onClose:()=>{}}));
+assert.match(forceModal,/強行シートの印刷設定/);
+assert.match(forceModal,/A4縦　2枚/);
+assert.match(forceModal,/height:594mm/);
+assert.match(forceModal,/aria-label="選択したマスの文字サイズ"[^>]*value="12"/);
+assert.doesNotMatch(forceModal,/印刷は最大6日分|支援目標欄の高さ/);
+const forceSettings={fonts:{'row-6:observation':14}};
+const forcePreview=force.forcePrintHtml(forceDocument,forceSettings,true);
+const forceOutput=force.forcePrintHtml(forceDocument,forceSettings);
+assert.equal((forcePreview.match(/<main class="paper"/g)||[]).length,2);
+assert.equal((forceOutput.match(/特記 &lt;記号&gt;/g)||[]).length,1);
+assert.match(forcePreview,/data-print-column="observation"/);
+assert.match(forceOutput,/font-size:14pt">様子6/);
+assert.match(forceOutput,/令和8年12月16日/);
+for(const value of ['テスト児童','作成者','提供者','令和8年12月15日','令和8年12月16日']){
+  assert.ok(forceOutput.includes('style="font-size:12pt">'+value+'</div>'),value);
+}
+assert.match(forceOutput,/\.identity \.cell-text\{[^}]*align-content:safe center;text-align:center/);
+assert.match(force.forcePrintHtml(forceDocument,{fonts:{childName:15}}),/font-size:15pt">テスト児童/);
+assert.doesNotMatch(forceOutput,/data-print-column|<script>/);
+console.log('PASS: force sheet uses the shared print modal with portrait pagination, cell/column selection, matching font sizes and notes only on the last page');

@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';import fs from 'node:fs';import {createRequire} from 'node:module';import {clinicalFixture,scope,canonicalPath} from './shared-records/sharedSaveTestFixture.mjs';
+const require=createRequire(import.meta.url),ts=require('typescript');const id='12345678-1234-4234-8234-123456789abc';const payload={schemaVersion:1,sourceApp:'diary',...scope,futurePlan:'日誌からの架空の予定',senderUid:'sender',createdAt:'2026-12-23T00:00:00.000Z'};
+function load(f){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync('src/lib/diaryFuturePlanSubmissions.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,name=>name==='./firebase'?{db:{},auth:f.auth}:name==='./clinicalFirestore'?f.sdk:require(name));return exports;}
+const f=clinicalFixture({['futurePlanSubmissions/'+id]:payload}),service=load(f),value=service.validateDiarySubmission(id,payload,scope);assert.equal(value.date,'2026-12-01','target date is independent of sender clock');
+assert.throws(()=>service.validateDiarySubmission(id,{...payload,officeId:'wrong'},scope));assert.throws(()=>service.validateDiarySubmission(id,{...payload,futurePlan:'  '},scope));assert.throws(()=>service.validateDiarySubmission(id,{...payload,futurePlan:'a'.repeat(4001)},scope));
+const [a,b]=await Promise.all([service.readDiarySubmissions(scope),service.readDiarySubmissions(scope)]);assert.deepEqual(a,b);assert.equal(f.reads.filter(p=>p==='futurePlanSubmissions').length,1);assert.equal(f.writes.length,0,'opening candidates never saves a plan');
+await f.runtime.loadMonth(scope.officeId,scope.childId,'2026-12');
+await f.runtime.saveShared(scope,{futurePlan:value.futurePlan},2,tx=>service.verifyDiarySubmission(tx,value),[service.diaryReceiptOperation(value,value.futurePlan)],{futurePlan:'保存済みの予定'});
+assert.equal(f.data.get(canonicalPath).fields.futurePlan,value.futurePlan);assert.equal(f.data.get('futurePlanSubmissionReceipts/'+id).status,'accepted');assert.deepEqual(f.data.get('futurePlanSubmissions/'+id),payload,'sender document is never updated');
+await assert.rejects(f.runtime.saveShared(scope,{futurePlan:value.futurePlan},3,tx=>service.verifyDiarySubmission(tx,value),[service.diaryReceiptOperation(value,value.futurePlan)]),/採用済み/);
+const changed=clinicalFixture({['futurePlanSubmissions/'+id]:payload}),other=load(changed);await changed.runtime.loadMonth('office','child','2026-12');changed.data.set(canonicalPath,{...changed.data.get(canonicalPath),revision:3,fields:{body:'本文を保持',futurePlan:'別端末の変更'}});
+await assert.rejects(changed.runtime.saveShared(scope,{futurePlan:value.futurePlan},2,tx=>other.verifyDiarySubmission(tx,value),[other.diaryReceiptOperation(value,value.futurePlan)],{futurePlan:'保存済みの予定'}));assert.equal(changed.data.has('futurePlanSubmissionReceipts/'+id),false,'conflict rolls receipt back with text');assert.equal(changed.data.get(canonicalPath).fields.futurePlan,'別端末の変更');
+console.log('PASS: exact scope and payload validation, cached lazy reads, no auto apply, target date isolation, atomic canonical/receipt save, deduplication and concurrent update rollback');
+const shown=load(clinicalFixture({['futurePlanSubmissions/'+id]:payload}));
+assert.equal(shown.diaryPlanDisplay([value],'').source,'diary');
+assert.equal(shown.diaryPlanDisplay([value],'書類の下書き').source,'documents');
+assert.equal(shown.diaryPlanDisplay([value],'','documents').source,'documents');
+assert.equal(shown.diaryPlanDisplay([value,{...value,id:'another'}],'').unique.length,1);
+assert.equal(shown.diaryPlanDisplay([value,{...value,id:'another',futurePlan:'異なる文章'}],'').preview,undefined,'sender clock never picks one of conflicting submissions');
+const viewFixture=clinicalFixture({['futurePlanSubmissions/'+id]:payload}),view=load(viewFixture);
+const plans=await view.readDiarySubmissions(scope,false,false);
+await view.readDiarySubmissions(scope,false,false);
+assert.equal(plans.length,1);
+assert.equal(viewFixture.reads.filter(path=>path==='futurePlanSubmissions').length,1,'switching reuses scoped results');
+assert.equal(viewFixture.reads.some(path=>path.startsWith('futurePlanSubmissionReceipts/')),false,'display does not fetch receipts');
+assert.equal(viewFixture.writes.length,0,'automatic display never saves');
+console.log('PASS: blank document auto displays diary, drafts take priority, ambiguous messages require selection, switching performs no extra reads or writes');

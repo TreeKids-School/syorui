@@ -31,6 +31,12 @@ const records = [
   report(HOME, '2026-09-07'),
 ];
 const homeDates = officeAttendanceDates(records, child, HOME, '2026-10');
+const changed = [
+  report(HOME,'2026-10-21',{isAbsent:false,isWaitlist:false},{dailyTable:{[child.id]:{isAbsent:true,isWaitlist:true}}}),
+  report(HOME,'2026-10-22',{isAbsent:true,isWaitlist:false},{dailyTable:{[child.id]:{isAbsent:false}}}),
+  report(HOME,'2026-10-23',{isAbsent:false,isWaitlist:true}),
+];
+assert.deepEqual([...officeAttendanceDates(changed,child,HOME,'2026-10')],['10月21日']);
 assert.deepEqual([...homeDates], ['10月7日']);
 assert.deepEqual([...officeAttendanceDates([...records].reverse(), child, HOME, '2026-10')], ['10月7日']);
 const searchDates = officeAttendanceDates(records, child, SEARCH, '2026-10');

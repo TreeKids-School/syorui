@@ -34,7 +34,8 @@ assert.ok(authListeners.every(entry=>entry.stopped),'read-only listeners are det
 assert.ok([...storage.values()].every(value=>/^\d+$/.test(value)),'the app stores only sync times, not a custom copy of clinical text');
 for(const file of ['SupportImplementation','ProfessionalPerspective','ForceSheet']){
   const source=fs.readFileSync(`src/pages/${file}.tsx`,'utf8');
-  assert.ok(source.includes('getDocsFromServer as firestoregetDocs'),'editing pages must verify their loaded records with the server');
+  const serverRead=file==='ForceSheet'?'getDocFromServer as firestoregetDoc':'getDocsFromServer as firestoregetDocs';
+  assert.ok(source.includes(serverRead),file+' must verify its loaded records with the server');
   assert.ok(!source.includes('getDoc as firestoregetDoc'),'persistent offline cache must not become an editable baseline');
 }
 console.log('PASS: persisted resume metadata, first load vs changed-only reads, additions/deletions, cache-only refusal, duplicate request sharing, scope/user isolation, long-disconnect accounting, errors/retry, timeout and listener cleanup');

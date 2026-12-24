@@ -1,0 +1,12 @@
+export * from 'firebase/firestore';
+import * as sdk from 'firebase/firestore';
+import {createMeteredFirestore,firestoreReadMeter} from './firestoreReadMeter';
+const measured=createMeteredFirestore(sdk,firestoreReadMeter);
+export const getDoc=measured.getDoc;
+export const getDocFromServer=measured.getDocFromServer;
+export const getDocs=measured.getDocs;
+export const getDocsFromServer=measured.getDocsFromServer;
+export const getDocFromCache=measured.getDocFromCache;
+export const getDocsFromCache=measured.getDocsFromCache;
+export const onSnapshot=measured.onSnapshot;
+export const runTransaction=measured.runTransaction;

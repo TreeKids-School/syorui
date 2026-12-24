@@ -1,10 +1,11 @@
+import {readStaffDirectory} from '../lib/staffDirectoryRead';
 import {historicalImplementationMonths,type HistoricalImplementationMonth} from '../lib/historicalImplementationTasks';
 import {UPDATE_ANNOUNCEMENTS,announcementReadIds} from '../lib/updateAnnouncements';
 import {syncImplementationCompletionTasks} from '../lib/syncImplementationCompletionTasks';
 import type {FuturePlanConflict} from '../lib/futurePlanConflicts';
 import {createContext,useCallback,useContext,useEffect,useMemo,useRef,useState} from 'react';
 import type {ReactNode} from 'react';
-import {collection,doc,getDocFromServer,getDocsFromServer,setDoc,onSnapshot,query,where,arrayUnion} from '../lib/clinicalFirestore';
+import {collection,doc,getDocFromServer,setDoc,onSnapshot,query,where,arrayUnion} from '../lib/clinicalFirestore';
 import {auth,db} from '../lib/firebase';
 import {measureRead} from '../lib/readDiagnostics';
 import {describeReadError} from '../lib/readError';
@@ -49,7 +50,7 @@ export function AccountTasksProvider({uid,officeId,childrenData,plans,enabled,re
     void measureRead('通知設定',getDocFromServer(doc(db,'staff',uid,'app_preferences','document_management'))).then(snapshot=>{if(!cancelled){setSettings(notificationSettings(snapshot.data()?.notificationSettings));setTaskSettings(taskDisplaySettings(snapshot.data()?.taskSettings));setAnnouncementState({uid,ids:announcementReadIds(snapshot.data()?.readUpdateAnnouncements)});setAnnouncementError('');setSettingsReady(true);}}).catch(error=>{if(!cancelled)setSettingsError(describeReadError(error));});return()=>{cancelled=true;};
   },[uid,settingsRetry]);
   useEffect(()=>{let cancelled=false;if(!enabled||!uid||!officeId)return;setStaffError('');setStaff({scope:'',members:[]});
-    void measureRead('タスクの担当者照合',getDocsFromServer(collection(db,'staff'))).then(snapshot=>{if(!cancelled)setStaff({scope:uid+':'+officeId,members:snapshot.docs.filter(item=>{const value=item.data();return !(value.archived===true||value.isArchived===true||value.status==='archived'||value.active===false||value.deleted===true||value.isDeleted===true)&&(!value.officeId||value.officeId===officeId||value.officeIds?.includes?.(officeId));}).map(item=>({id:item.id,name:item.data().name||item.data().fullName||'',role:staffTaskRole(item.data())}))});}).catch(error=>{if(!cancelled){setStaffError(describeReadError(error));setStaff({scope:uid+':'+officeId,members:[]});}});return()=>{cancelled=true;};
+    void measureRead('タスクの担当者照合',readStaffDirectory()).then(snapshot=>{if(!cancelled)setStaff({scope:uid+':'+officeId,members:snapshot.docs.filter(item=>{const value=item.data();return !(value.archived===true||value.isArchived===true||value.status==='archived'||value.active===false||value.deleted===true||value.isDeleted===true)&&(!value.officeId||value.officeId===officeId||value.officeIds?.includes?.(officeId));}).map(item=>({id:item.id,name:item.data().name||item.data().fullName||'',role:staffTaskRole(item.data())}))});}).catch(error=>{if(!cancelled){setStaffError(describeReadError(error));setStaff({scope:uid+':'+officeId,members:[]});}});return()=>{cancelled=true;};
   },[uid,officeId,enabled,staffRetry]);
   useEffect(()=>{if(!enabled||!uid||!officeId)return;let cancelled=false;const ticket=++sequence.current;setLoading(true);setError('');
     void measureRead('書類の仕上げタスク',syncImplementationCompletionTasks(officeId,month,childrenData)).then(result=>{if(!cancelled&&ticket===sequence.current){setData({scope,...result});lastRead.current=Date.now();}}).catch(error=>{if(!cancelled)setError(describeReadError(error));}).finally(()=>{if(!cancelled)setLoading(false);});return()=>{cancelled=true;};

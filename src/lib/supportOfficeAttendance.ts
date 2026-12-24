@@ -30,7 +30,10 @@ export function officeAttendanceDates(records: {id: string; data: any}[], child:
     if ((entry.officeId || entry.office) && !excelExportOfficePriority(entry, record.id, child, officeId, month)) continue;
     if ((table?.officeId || table?.office) && !excelExportOfficePriority(table, record.id, child, officeId, month)) continue;
     if ((byDate.get(date)?.priority || 0) > priority) continue;
-    byDate.set(date, {priority, attending: !entry.isAbsent && !entry.isWaitlist && !table?.isAbsent && !table?.isWaitlist});
+    // 日誌の出欠変更は children に保存される。旧形式で未指定の項目だけ送迎表を参照する。
+    const absent=typeof entry.isAbsent==='boolean'?entry.isAbsent:table?.isAbsent;
+    const waitlist=typeof entry.isWaitlist==='boolean'?entry.isWaitlist:table?.isWaitlist;
+    byDate.set(date, {priority, attending: !absent && !waitlist});
   }
   return new Set([...byDate].filter(([, entry]) => entry.attending).map(([date]) => date));
 }

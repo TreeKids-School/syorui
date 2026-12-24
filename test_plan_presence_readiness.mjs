@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript'),exports={};
+let owner={},calls=0,protocol,exists=false;
+const dayQueries=[];
+const auth={get currentUser(){return owner;}};
+const sdk={collection:(_db,...parts)=>({path:parts.join('/')}),where:(field,op,value)=>({field,op,value}),query:(ref,...filters)=>({...ref,filters}),getDocsFromServer:async ref=>{dayQueries.push(ref);return {docs:[]};},doc:(_db,...parts)=>({path:parts.join('/')}),getDocFromServer:async ref=>{
+  calls++;const value=ref.path.includes('plan_presence_protocol')?protocol:{schemaVersion:2,initialized:false,generation:5};
+  return {data:()=>value,exists:()=>ref.path.includes('plan_presence_protocol')?exists:true};
+}};
+new Function('exports','require',ts.transpileModule(readFileSync('src/lib/planPresenceMaintenance.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>id==='./meteredFirestore'?sdk:id==='./firebase'?{auth,db:{}}:{summaryPlanPresencePath:(office,month)=>['offices',office,'summary_plan_presence',month]});
+const check=()=>exports.inspectPlanPresenceReadiness('office','2026-12');
+let result=await check();assert.equal(calls,2);assert.equal(result.canInitialize,false);assert.equal(result.initialized,false);
+protocol={protocolVersion:2,documents:true,diary:true,legacyWritesBlocked:false};exists=true;
+assert.equal((await check()).canInitialize,false);
+protocol.legacyWritesBlocked=true;assert.equal((await check()).canInitialize,true);
+await exports.planPresenceMaintenanceIO().readSubmissions({officeId:'office',month:'2026-02'});
+assert.equal(dayQueries.length,28);
+assert.ok(dayQueries.every(query=>query.filters.every(filter=>filter.op==='==')));
+assert.equal(dayQueries[0].filters[1].value,'2026-02-01');
+assert.equal(dayQueries.at(-1).filters[1].value,'2026-02-28');
+await assert.rejects(exports.inspectPlanPresenceReadiness('office','2026-13'),/事業所/);
+owner=null;await assert.rejects(check(),/ログイン/);
+console.log('PASS: preflight reads only the monthly index and protocol, never queries the 130 records or writes; missing protocol/old writers cannot pass');
+console.log('PASS: one-time candidate collection stays inside the exact month and uses equality indexes without configuration deployment');

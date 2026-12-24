@@ -24,7 +24,7 @@ assert.equal(registered([plan('invalid','2026-13')],children,'office','2026-12')
 assert.equal(registered([],children,'office','2026-12').size,0);
 const {supportGoalPlan}=load('src/lib/supportGoalPlan.ts');
 for(const month of ['2026-07','2026-08','2026-12','2027-01','2027-02'])assert.equal(registered([august],children,'office',month).has('saved'),!!supportGoalPlan([august.data],'saved',month),'same validity as goal display: '+month);
-const summary=fs.readFileSync('src/pages/MonthlySummary.tsx','utf8');assert.ok(summary.includes('getMonitoringPlans(selectedOfficeId)'));assert.ok(!summary.includes("readScope+':supportPlans'"),'no monthly supportPlans existence read');
+const summary=fs.readFileSync('src/pages/MonthlySummary.tsx','utf8');assert.ok(summary.includes('getRegisteredMonitoringMonth(selectedOfficeId,currentMonth)'));assert.ok(!summary.includes("readScope+':supportPlans'"),'no monthly supportPlans existence read');
 const tasks=load('src/lib/accountTasks.ts');
 const input={today:'2026-12-12',officeId:'office',children:[{id:'missing',fullName:'未登録の架空児童'}],ownStaffId:'staff',assignments:{missing:'staff'},completed:new Set(),plans:[],role:'staff',settings:tasks.DEFAULT_NOTIFICATION_SETTINGS};
 const pending=tasks.buildAccountTasks(input);assert.equal(pending.length,1);assert.equal(pending[0].kind,'completion');

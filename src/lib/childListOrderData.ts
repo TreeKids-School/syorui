@@ -1,3 +1,4 @@
+import {readStaffDirectory} from './staffDirectoryRead';
 import {measureReads} from './readDiagnostics';
 import {resolveStaffColor} from './staffColor';
 import {collection, doc, documentId, getDoc as firestoregetDoc, getDocs as firestoregetDocs, query, where} from './clinicalFirestore';
@@ -19,7 +20,7 @@ export function loadChildListOrderData(officeId: string, today: string, order: S
       if (kind === 'staff') {
         const [assigned, staff] = await Promise.all([
           getDoc(doc(db, 'offices', officeId, 'monthly_staff_assignments', month)),
-          getDocs(collection(db, 'staff')),
+          readStaffDirectory(),
         ]);
         return {reports: [], assignedStaff: assigned.exists() ? assigned.data().assignments || {} : {},
           staff: staff.docs.filter(member=>{const value=member.data();return !(value.archived===true||value.isArchived===true||value.status==='archived'||value.isDeleted===true||value.deleted===true||value.active===false)&&(!value.officeId||value.officeId===officeId||(Array.isArray(value.officeIds)&&value.officeIds.includes(officeId)));}).map((member,index) => {const value=member.data();return {id: member.id, name: value.name || value.fullName || member.id, color: resolveStaffColor(value.color || value.staffColor || value.themeColor || value.userColor || value.iconColor || value.avatarColor,index)};})};

@@ -284,7 +284,6 @@ export const ProfessionalPerspective: React.FC<Props> = ({ childrenData, selecte
     batch.set(doc(db,target.collection,target.id),{...content,updatedAt:serverTimestamp()},{merge:true});
     auditDocumentWrite(batch,{officeId:String(target.data.officeId),book:'professional',childId:String(target.data.childId),month:String(target.data.startMonth),documentId:target.id,label:target.collection==='serviceHoursPlans'?'利用時間':target.data.status==='draft'?'案':'本案'},previous.data,content);
     await batch.commit();
-    if(target.collection==='professionalPlans'&&target.data.status==='final')window.dispatchEvent(new CustomEvent('syorui-task-plan-saved',{detail:{id:target.id,childId:target.data.childId,officeId:target.data.officeId,startMonth:target.data.startMonth,createdAt:target.data.createdAt,archived:target.data.archived===true,isPrimary:target.data.isPrimary===true,variantIndex:target.data.variantIndex}}));
   },(key,status)=>{if(activeScope.current===key)setAutoStatus(status);});
   useEffect(()=>()=>{void autoSaver.current!.flush(scope).catch(()=>{});},[scope]);
   useEffect(()=>{if(documentAccess.writable)void autoSaver.current!.flushAll().catch(()=>{});},[documentAccess.writable]);

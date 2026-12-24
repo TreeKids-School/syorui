@@ -8,6 +8,7 @@ import {menuActionClass} from './ui/menuStyles';
 import {Bell,LogOut,Loader2,Settings} from 'lucide-react';
 import {auth} from '../lib/firebase';
 import {StaffAccountBadge} from './StaffAccountBadge';
+import {ReadCounterSetting} from './ReadCounter';
 
 /** デスクトップのヘッダー右端に置く通知・アカウント。 */
 export function HeaderAccountActions({mobile=false}:{mobile?:boolean}) {
@@ -28,6 +29,7 @@ export function HeaderAccountActions({mobile=false}:{mobile?:boolean}) {
       }}>{signingOut?<Loader2 size={18} className="animate-spin"/>:<LogOut size={18}/>}<span>{signingOut?'ログアウト中…':'ログアウト'}</span></button>
       {error&&<p role="alert" className="px-3 py-2 text-xs text-rose-600">{error}</p>}
       <button type="button" className={menuActionClass+' border-b border-slate-100'} onClick={()=>{close();tasks.openTaskSettings();}}><Settings size={18}/><span>タスク設定</span></button>
+      <ReadCounterSetting/>
       <AccountTaskList notificationsOnly={false} close={close}/>
       </>}
     </DropdownPanel>

@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
+import * as sdk from './test_helpers/clinicalMemorySdk.mjs';
+import * as common from './shared-records/clinicalRuntime.mjs';
+
+// Explicit local cross-repository check. Never loads a Firebase SDK or network client.
+const senderFile=process.argv[2];
+if(!senderFile){console.log('SKIP: pass the diary futurePlanSubmission.js path to run the offline cross-app integration check');process.exit(0);}
+assert.equal(createHash('sha256').update(fs.readFileSync('shared-records/clinicalRuntime.mjs')).digest('hex'),'15511a353a01e19cea8904b601b261fc00429930a6a2b31d37aade907410135b','reconfirm the agreed runtime version before this integration check');
+const require=createRequire(import.meta.url),ts=require('typescript');
+function load(name,imports={}){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync('src/lib/'+name+'.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]??(id.endsWith('meteredFirestore')?imports['firebase/firestore']:undefined)??(id==='../../shared-records/clinicalRuntime.mjs'?common:require(id)));return exports;}
+const diarySource=fs.readFileSync(senderFile,'utf8');
+assert.match(diarySource,/import \{recordKey,applyPlanPresenceChanges\} from '\.\.\/\.\.\/\.\.\/shared-records\/clinicalRuntime\.mjs';/);
+const diary={};
+const diaryBody=diarySource.replace(/^import[^\n]*clinicalRuntime\.mjs';\r?\n/,'');
+new Function('exports','recordKey','applyPlanPresenceChanges',ts.transpileModule(diaryBody,{compilerOptions:{module:1,target:9}}).outputText)(diary,common.recordKey,common.applyPlanPresenceChanges);
+const index=load('planPresenceIndex'),session=load('summaryReadSession'),diagnostics={measureRead:(_label,promise)=>promise};
+const officeId='cross-app-fictional',childId='fictional-child',month='2026-12',date=month+'-18',scope={officeId,childId,date};
+const indexPath=session.summaryPlanPresencePath(officeId,month).join('/'),canonicalPath='communicationRecords/'+common.recordKey(scope);
+let failIndex=false,readCalls=[];
+const native={...sdk,runTransaction:(db,work,options)=>sdk.runTransaction(db,tx=>work({...tx,get(ref){readCalls.push(ref.path);return tx.get(ref);},set(ref,...args){if(failIndex&&ref.path===indexPath)throw Error('fictional index unavailable');return tx.set(ref,...args);}}),options)};
+const imports={'firebase/firestore':native,'./firebase':{db:sdk.firestore,auth:sdk.auth},'./planPresenceIndex':index,'./summaryReadSession':session,'./readDiagnostics':diagnostics,'./monitoringPlanIndex':load('monitoringPlanIndex',{'./supportGoalPlan':load('supportGoalPlan')}),'./supportDailyUniqueness':load('supportDailyUniqueness',{'firebase/firestore':sdk,'./readDiagnostics':diagnostics})};
+const {runTransactionWithMonitoring}=load('monitoringPlanTransaction',imports);
+const documents=common.createClinicalRuntime({...sdk,runTransaction:runTransactionWithMonitoring},{db:sdk.firestore,auth:sdk.auth,app:'documents',maintainPlanPresence:false,initialEvidenceScope:()=>false});
+const send=diary.createPlanSubmissionSender({sdk:native,db:sdk.firestore,auth:sdk.auth});
+await sdk.setDoc(sdk.doc(sdk.firestore,indexPath),index.buildPlanPresenceIndex([{childId,date,source:'document',present:false,revision:1}]));
+await sdk.setDoc(sdk.doc(sdk.firestore,canonicalPath),{...scope,scope,month,revision:1,fields:{body:'元の通信',futurePlan:''}});
+const request=diary.createPlanSubmission(scope,'日誌から保存した予定',sdk.auth.currentUser.uid,{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',createdAt:'2026-12-24T01:00:00.000Z'});
+await documents.loadMonth(officeId,childId,month);
+await send(request);
+assert.equal(sdk.inspectLocalDatabase()[canonicalPath].fields.futurePlan,'','diary saving never adopts into canonical');
+assert.equal(index.planPresenceChildren(sdk.inspectLocalDatabase()[indexPath])[childId][date],true);
+let generation=sdk.inspectLocalDatabase()[indexPath].generation;
+assert.equal((await send(request)).duplicate,true);assert.equal(sdk.inspectLocalDatabase()[indexPath].generation,generation);
+await assert.rejects(send({...request,payload:{...request.payload,futurePlan:'同じ番号の別文'}}),/異なる/);
+readCalls=[];await documents.saveShared(scope,{futurePlan:'書類で確定した予定'},1,async()=>{});
+let state=sdk.inspectLocalDatabase();
+assert.equal(state[indexPath].generation,generation+1,'only the document wrapper updates the index');
+assert.deepEqual(state[indexPath].sources[childId][date],{document:true,documentRevision:2,diary:true});
+assert.equal(readCalls.filter(path=>path===canonicalPath).length,1,'reuse the canonical transaction read instead of reading it twice');
+await documents.saveShared(scope,{body:'本文だけの修正'},2,async()=>{});
+state=sdk.inspectLocalDatabase();
+assert.deepEqual(state[indexPath].sources[childId][date],{document:true,documentRevision:3,diary:true});
+assert.equal(state[canonicalPath].fields.futurePlan,'書類で確定した予定');
+await documents.saveShared(scope,{futurePlan:''},3,async()=>{});
+state=sdk.inspectLocalDatabase();
+assert.deepEqual(state[indexPath].sources[childId][date],{document:false,documentRevision:4,diary:true});
+assert.equal(index.planPresenceChildren(state[indexPath])[childId][date],true,'diary still supplies the mark after explicit document clearing');
+failIndex=true;const before=sdk.inspectLocalDatabase();
+await assert.rejects(send(diary.createPlanSubmission({...scope,date:month+'-19'},'失敗する送信',sdk.auth.currentUser.uid)),/fictional/);
+assert.deepEqual(sdk.inspectLocalDatabase(),before);
+await assert.rejects(documents.saveShared(scope,{futurePlan:'失敗する保存'},4,async()=>{}),/fictional/);
+assert.deepEqual(sdk.inspectLocalDatabase(),before);failIndex=false;
+await Promise.all([send(diary.createPlanSubmission({...scope,childId:'other'},'別児童',sdk.auth.currentUser.uid)),documents.saveShared(scope,{futurePlan:'並行保存'},4,async()=>{})]);
+state=sdk.inspectLocalDatabase();assert.equal(state[indexPath].sources.other[date].diary,true);assert.equal(state[indexPath].sources[childId][date].document,true);
+console.log('PASS: actual diary sender and document wrapper share one index; no double update; body-only revision, clearing OR, retry, parallel save and full rollback');
+
+await sdk.setDoc(sdk.doc(sdk.firestore,'daily_reports','cross-app-row'),{...scope,planMonth:month,content:{futurePlan:'古い表示用コピー',resultInfo:'元の結果'},_clinicalRevision:1});
+let docReads=0,queries=0;
+const raw=common.createClinicalRuntime({...sdk,getDocFromServer:ref=>{docReads++;return sdk.getDocFromServer(ref);},getDocsFromServer:ref=>{queries++;return sdk.getDocsFromServer(ref);}},{db:sdk.firestore,auth:sdk.auth,app:'documents',initialEvidenceScope:()=>false});
+raw.setOffice(officeId);raw.ingest([state[canonicalPath]]);
+const rows=await raw.getDocumentRows(sdk.query(sdk.collection(sdk.firestore,'daily_reports'),sdk.where('officeId','==',officeId),sdk.where('childId','==',childId)));
+assert.equal(queries,1);assert.equal(docReads,0,'raw document row read does not fetch shared month or evidence');
+assert.equal(rows.docs[0].data().content.futurePlan,'古い表示用コピー','the raw row baseline is not replaced by canonical preview text');
+assert.equal(raw.acceptCleanDocument(rows.docs[0],scope).revision,1);
+console.log('PASS: new getDocumentRows compatibility API retains raw clean handles with zero additional shared/evidence reads');

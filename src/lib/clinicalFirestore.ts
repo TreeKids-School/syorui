@@ -1,13 +1,16 @@
 // @ts-nocheck
-export * from 'firebase/firestore';
-import * as sdk from 'firebase/firestore';
+export * from './meteredFirestore';
+import * as sdk from './meteredFirestore';
 import {db,auth} from './firebase';
 import {createClinicalRuntime} from '../../shared-records/clinicalRuntime.mjs';
 import {verifySharedDocumentSave} from './documentSaveAccess';
 import {documentLeasePath} from './documentLeaseModel';
+import {runTransactionWithMonitoring} from './monitoringPlanTransaction';
 
 const event=(name,detail)=>window.dispatchEvent(new CustomEvent(name,{detail}));
-export const clinicalRuntime=createClinicalRuntime(sdk,{db,auth,app:'documents',
+export const clinicalRuntime=createClinicalRuntime({...sdk,runTransaction:runTransactionWithMonitoring},{db,auth,app:'documents',
+  // The document transaction wrapper owns the monthly presence index (never update twice).
+  maintainPlanPresence:false,
   initialEvidenceScope:()=>false,
   verifyDocument:(tx,scope)=>verifySharedDocumentSave(tx,scope,(officeId,childId)=>sdk.doc(db,...documentLeasePath(officeId,childId,'implementation'))),
   storage:typeof localStorage==='undefined'?undefined:localStorage,

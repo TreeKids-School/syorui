@@ -1,0 +1,22 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript');
+function load(name,imports={}){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync('src/lib/'+name+'.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]??{});return exports;}
+const {supportDailyIdentity}=load('supportDailyIdentity');
+assert.equal(supportDailyIdentity('office','child','2026-12-01'),supportDailyIdentity('office','child','2026-12-01'));
+assert.notEqual(supportDailyIdentity('office','child','2026-12-01'),supportDailyIdentity('other','child','2026-12-01'));
+assert.throws(()=>supportDailyIdentity('office','child','2026-02-30'));
+const {archiveSupportRow}=load('supportDailyRecords');
+const rows=[{id:'legacy-a',localKey:'a',date:'12月1日',archived:false,content:{resultInfo:'残す結果A'}},{id:'legacy-b',localKey:'b',date:'12月1日',archived:false,content:{resultInfo:'残す結果B'}}];
+const changed=archiveSupportRow(rows,'a');
+assert.equal(changed.find(row=>row.localKey==='a').archived,true);
+assert.equal(changed.find(row=>row.localKey==='b').archived,false);
+assert.equal(changed.find(row=>row.localKey==='a').content.resultInfo,'残す結果A');
+assert.equal(archiveSupportRow(changed,'a').find(row=>row.localKey==='a').archived,false);
+assert.deepEqual(rows.map(row=>row.archived),[false,false]);
+const source=fs.readFileSync('src/pages/SupportImplementation.tsx','utf8');
+assert.match(source,/const occupied=new Set\(rows.map/);
+assert.match(source,/supportDailyIdentity\(selectedOfficeId,row.childId,formattedDate\)/);
+assert.match(fs.readFileSync('src/pages/MonthlySummary.tsx','utf8'),/supportDailyIdentity\(selectedOfficeId,cId,formattedDate\)/);
+console.log('PASS: one ID per office/child/date, duplicate-day creation avoided, archive changes one legacy row without deleting either text');

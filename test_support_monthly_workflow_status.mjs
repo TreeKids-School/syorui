@@ -22,7 +22,7 @@ rows=[{...row,archived:true}];assert.deepEqual(check(),[false,false,false,false,
 const source=fs.readFileSync('src/components/SupportImplementationPrintSettings.tsx','utf8'),tree=ts.createSourceFile('print.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let action;
 function visit(node){if(ts.isJsxAttribute(node)&&node.name.getText(tree)==='onClick'&&node.initializer?.expression?.getText(tree).includes('await printSupportDocument'))action=node.initializer.expression.getText(tree);ts.forEachChild(node,visit);}visit(tree);assert.ok(action);
 let recorded=0,printed=0,fail=false;
-const context={isProfessional:false,isBatch:false,documentData:{},rows:[{key:'selected'},{key:'excluded'}],selected:new Set(['selected']),settings:{},setPrinting:()=>{},setError:()=>{},onPrinted:async()=>{recorded++;},printSupportDocument:async(_doc,rows)=>{assert.equal(rows.length,1);if(fail)throw Error('blocked');printed++;}};
+const context={forceDocument:undefined,isProfessional:false,isBatch:false,documentData:{},rows:[{key:'selected'},{key:'excluded'}],selected:new Set(['selected']),settings:{},setPrinting:()=>{},setError:()=>{},onPrinted:async()=>{recorded++;},printSupportDocument:async(_doc,rows)=>{assert.equal(rows.length,1);if(fail)throw Error('blocked');printed++;}};
 vm.runInNewContext(ts.transpileModule('run='+action,{compilerOptions:{target:9}}).outputText,context);assert.equal(recorded,0);await context.run();assert.equal(printed,1);assert.equal(recorded,1);fail=true;await context.run();assert.equal(recorded,1,'印刷画面を開けなかった場合は実行済みにしない');
 // 保存先は既存の月次完了文書だけで、児童ごとの新しい監視は増やさない。
 const page=fs.readFileSync('src/pages/SupportImplementation.tsx','utf8'),pageTree=ts.createSourceFile('page.tsx',page,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let mark;

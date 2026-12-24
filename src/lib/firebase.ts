@@ -1,6 +1,7 @@
 import { initializeApp } from "firebase/app";
 import { initializeFirestore, memoryLocalCache, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
-import { getAuth } from "firebase/auth";
+import { getAuth, onAuthStateChanged } from "firebase/auth";
+import {firestoreReadMeter} from './firestoreReadMeter';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "AIzaSyDc1jISa-wDqV7Rg-84MRbbswHC-EkUuqI",
@@ -18,3 +19,4 @@ export const db = initializeFirestore(app, {
   localCache: typeof indexedDB === 'undefined' ? memoryLocalCache() : persistentLocalCache({tabManager:persistentMultipleTabManager()}),
 });
 export const auth = getAuth(app);
+onAuthStateChanged(auth,user=>firestoreReadMeter.setActor(user?.uid||''));

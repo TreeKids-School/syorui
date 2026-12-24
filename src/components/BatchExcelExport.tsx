@@ -582,8 +582,8 @@ export const BatchExcelExport: React.FC<BatchExcelExportProps> = ({
       </div>
 
       {/* 照合確認モーダル（createPortal で document.body に直接マウントし、親コンテナの overflow-hidden によるボタン欠落を完全防止） */}
-      {isModalOpen && <ViewportModal className="fixed inset-0 z-[9999] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl h-[88vh] flex flex-col overflow-hidden border border-slate-100">
+      {isModalOpen && <ViewportModal className="fixed inset-0 z-[10030] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 animate-fade-in">
+          <div role="dialog" aria-modal="true" aria-labelledby="batch-excel-preview-title" className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl h-[88vh] flex flex-col overflow-hidden border border-slate-100">
             {/* モーダルヘッダー */}
             <div className="px-6 py-4 border-b border-slate-100 bg-slate-50 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-3">
@@ -591,7 +591,7 @@ export const BatchExcelExport: React.FC<BatchExcelExportProps> = ({
                   <FileSpreadsheet size={22} />
                 </div>
                 <div>
-                  <h3 className="font-black text-slate-800 text-base flex items-center gap-2">
+                  <h3 id="batch-excel-preview-title" className="font-black text-slate-800 text-base flex items-center gap-2">
                     月別エクセル一括上書きの事前照合プレビュー
                     <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 font-mono font-bold">
                       対象: {targetMonth}

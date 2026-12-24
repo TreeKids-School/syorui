@@ -1,47 +1,63 @@
 import {SUPPORT_CONTENT_OPTIONS,orderedSupportContent} from '../lib/supportContentOptions';
 import {ReviewTextArea} from '../components/DocumentReview';
 import {buildSingleDayTreeCommunicationCopy} from '../lib/treeCommunicationCopy';
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useId, useRef, useEffect, useState } from 'react';
 import { 
   Archive, Trash2, 
   ArchiveRestore, 
-  RefreshCw,
   Check, 
   Pencil,
   ExternalLink,
-  ClipboardPaste
+  ClipboardPaste,
+  X
 } from 'lucide-react';
 import type { DailyReport } from '../types/supportPlan';
 
 
 
 export const SupportImplementationRow = React.memo(({ 
-  row, idx, supportGoals, isNewsletterCollapsed, isEditingDate, onEditDate, onFinishEditDate,
-  updateRowDate, toggleSupportContent, updateRowContent, handleSyncFromNewsletter, archiveRow, onDeleteRow, newsletters, onGetNewsletter,
+  row, idx, supportGoals, isEditingDate, onEditDate, onFinishEditDate,
+  updateRowDate, toggleSupportContent, updateRowContent, onReadNewsletter, treeLoading, archiveRow, onDeleteRow, newsletters,
   isSelectionMode, isSelected, onToggleSelect, isRecentlyImported, planCell
 }: {
   row: DailyReport;
   supportGoals: string;
   idx: number;
-  isNewsletterCollapsed: boolean;
   isEditingDate: boolean;
   onEditDate: () => void;
   onFinishEditDate: () => void;
   updateRowDate: (idx: number, date:string) => boolean;
   toggleSupportContent: (idx: number, content: string) => void;
   updateRowContent: (idx: number, field: keyof DailyReport['content'], val: any) => void;
-  handleSyncFromNewsletter: (idx: number, dateStr: string) => void;
+  onReadNewsletter: (row:DailyReport)=>Promise<string>;
+  treeLoading:boolean;
   archiveRow: (idx: number) => void;
   onDeleteRow: (idx: number) => void;
   newsletters: Record<string, string>;
-  onGetNewsletter?: (row:DailyReport)=>Promise<string>;
   isSelectionMode?: boolean;
   isSelected?: boolean;
   onToggleSelect?: () => void;
   onSingleAiConvert: (idx: number) => void;
   isRecentlyImported?: boolean;
-  planCell?: {text:string;status?:string;disabled:boolean;canSave:boolean;onChange:(text:string)=>void;onSave:()=>void};
+  planCell?: {diaryPlans?:(onPreview:(text:string|null)=>void)=>React.ReactNode;text:string;status?:string;disabled:boolean;canSave:boolean;onFocus:()=>void;onChange:(text:string)=>void;onSave:()=>void};
 }) => {
+  const [diaryPreview,setDiaryPreview]=useState<string|null>(null);
+  useEffect(()=>setDiaryPreview(null),[row.localKey,row.date]);
+  const [openTreeDate,setOpenTreeDate]=useState('');
+  const [readingTree,setReadingTree]=useState(false);
+  const treeButton=useRef<HTMLButtonElement>(null);
+  const treePanelId=useId();
+  const treeOpen=openTreeDate===row.date&&Object.hasOwn(newsletters,row.date);
+  const closeRowTree=()=>{
+    setOpenTreeDate('');
+    treeButton.current?.focus();
+  };
+  const showRowTree=async()=>{
+    if(Object.hasOwn(newsletters,row.date)){setOpenTreeDate(row.date);return;}
+    setReadingTree(true);
+    try{await onReadNewsletter(row);setOpenTreeDate(row.date);}catch{/* The parent shows the read error. */}
+    finally{setReadingTree(false);}
+  };
   const [dateMonth,setDateMonth]=useState('');
   const [dateDay,setDateDay]=useState('');
   useEffect(()=>{if(isEditingDate){setDateMonth(row.date.match(/(\d+)月/)?.[1]||'');setDateDay(row.date.match(/(\d+)日/)?.[1]||'');}},[isEditingDate,row.date]);
@@ -61,7 +77,7 @@ export const SupportImplementationRow = React.memo(({
   const handleOpenGemini = async () => {
     if(copyingSource.current)return;copyingSource.current=true;
     try{
-    const textToCopy = onGetNewsletter?await onGetNewsletter(row):row.content.externalInfo || '';
+    const textToCopy = newsletters[row.date]||'';
     if (!textToCopy.trim()) {
       alert('コピーするツリー通信がありません。');
       return;
@@ -198,31 +214,26 @@ export const SupportImplementationRow = React.memo(({
 
       {/* ツリー通信 */}
       <div
-        className={`scroll-mt-28 p-0 md:p-3 border-r border-slate-300 align-top relative group transition-all duration-300
-          ${isNewsletterCollapsed ? 'hidden md:table-cell md:w-[50px] md:min-w-[50px]' : 'w-full flex flex-col md:table-cell'}
-          bg-white border-2 border-primary/20 shadow-md md:border-0 md:bg-primary/5 md:shadow-none rounded-xl md:rounded-none print:hidden`}
+        className={`scroll-mt-28 p-0 md:p-3 border-r border-slate-300 align-top w-full flex flex-col md:table-cell bg-white border-2 border-primary/20 md:border-0 md:bg-primary/5 rounded-xl md:rounded-none print:hidden ${treeOpen?'md:w-[280px] md:min-w-[280px]':'md:w-[150px] md:min-w-[150px]'}`}
         style={{ touchAction: 'pan-y' }}
       >
         
         <div className="md:hidden print:hidden text-[11px] font-bold text-primary bg-primary/5 px-3 py-1.5 border-b border-primary/10">ツリー通信</div>
         
         <div className="p-4 md:p-0">
-          {!isNewsletterCollapsed ? (
-            <>
-              <div className="text-sm md:text-[12px] whitespace-pre-wrap overflow-visible pr-1 text-slate-700 leading-relaxed">
-                {((Object.hasOwn(newsletters,row.date)?newsletters[row.date]:row.content.externalInfo) || '---').trim()}
-              </div>
-              {!row.archived && (
-                <button onClick={() => handleSyncFromNewsletter(idx, row.date)} title="業務管理日誌の参照情報を再取得" aria-label="業務管理日誌の参照情報を再取得" className="absolute right-2 top-14 md:top-1 p-2 rounded-full bg-primary text-white shadow-lg md:shadow-none md:bg-primary/10 md:text-primary md:opacity-0 md:group-hover:opacity-100 transition-all">
-                  <RefreshCw size={14} />
-                </button>
-              )}
-            </>
-          ) : (
-            <div className="flex flex-col items-center gap-2 py-4 md:py-0">
-              <div className="w-full h-1.5 md:w-1 md:h-12 bg-primary/20 rounded-full" />
-            </div>
-          )}
+          <button ref={treeButton} type="button" onClick={()=>treeOpen?closeRowTree():void showRowTree()} disabled={!row.date||readingTree||(!treeOpen&&treeLoading)}
+            aria-expanded={treeOpen} aria-controls={treeOpen?treePanelId:undefined} aria-label={row.date+'のツリー通信を'+(treeOpen?'閉じる':Object.hasOwn(newsletters,row.date)?'表示':'読む')}
+            className="min-h-10 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-sm font-semibold text-primary hover:bg-primary/5 disabled:opacity-50">
+            {readingTree?'読込中…':treeOpen?'通信を閉じる':Object.hasOwn(newsletters,row.date)?'通信を表示':'ツリー通信を読む'}
+          </button>
+          {treeOpen&&<section id={treePanelId} aria-label={row.date+'のツリー通信'} className="mt-2 rounded-xl border border-primary/20 bg-primary/5 print:hidden">
+            <header className="flex items-center justify-between gap-2 border-b border-primary/15 pl-3 pr-1">
+              <h3 className="text-sm font-semibold text-slate-800">{row.date}のツリー通信</h3>
+              <button type="button" onClick={closeRowTree} aria-label="本文欄を閉じる" className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg text-slate-600 hover:bg-white"><X size={17}/></button>
+            </header>
+            <div tabIndex={0} className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words px-3 py-2 text-sm leading-6 text-slate-700">{newsletters[row.date]||'ツリー通信はありません。'}</div>
+          </section>}
+
         </div>
       </div>
 
@@ -290,8 +301,9 @@ export const SupportImplementationRow = React.memo(({
               <>
                 <button
                   onClick={handleOpenGemini}
-                  className="flex items-center gap-1 px-4 py-1.5 md:px-2 md:py-0.5 rounded-full text-xs md:text-[10px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition-all shadow-md md:shadow-sm"
-                  title="文章をコピーしてGeminiを開く"
+                  disabled={!newsletters[row.date]?.trim()}
+                  className="flex items-center gap-1 px-4 py-1.5 md:px-2 md:py-0.5 rounded-full text-xs md:text-[10px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition-all shadow-md md:shadow-sm disabled:opacity-50"
+                  title={newsletters[row.date]?.trim()?'文章をコピーしてGeminiを開く':'先にツリー通信を読み込んでください'}
                 >
                   <ExternalLink size={12} className="text-blue-600" />
                   <span>①Geminiを開く</span>
@@ -338,18 +350,22 @@ export const SupportImplementationRow = React.memo(({
         <div className="p-4 md:p-1">
           <ReviewTextArea reviewField={'days:'+(row.id||row.localKey||row.date)+':futurePlan'}
             autoSize
-            className="w-full text-sm md:text-sm min-h-[60px] md:min-h-[80px] outline-none bg-transparent resize-none print:hidden pb-14 overflow-y-hidden leading-relaxed"
+            className="w-full text-sm md:text-sm min-h-[60px] md:min-h-[80px] outline-none bg-transparent resize-none print:hidden pb-20 overflow-y-hidden leading-relaxed"
             style={{ touchAction: 'pan-y' }}
-            value={planCell?.text??row.content.futurePlan}
+            value={diaryPreview??planCell?.text??row.content.futurePlan}
             placeholder="今後の予定を入力し、右下の保存を押してください"
             onWheel={handleTextAreaWheel}
-            readOnly={planCell?.disabled??true}
+            readOnly={diaryPreview!==null||(planCell?.disabled??true)}
+            onFocus={diaryPreview===null?planCell?.onFocus:undefined}
             onChange={e => planCell?.onChange(e.target.value)}
           />
           {planCell&&<div className="absolute bottom-2 right-2 flex flex-wrap items-center justify-end gap-2 print:hidden">
             {planCell.status&&<span role="status" className="text-xs text-slate-600">{planCell.status}</span>}
-            <span className={`text-xs ${planCell.text.length>80?'text-rose-600':'text-slate-500'}`}>{planCell.text.length}/80</span>
-            <button type="button" aria-label={`${row.date}の今後の予定を保存`} className="min-h-9 rounded-lg bg-primary px-3 text-xs font-semibold text-white disabled:opacity-40" disabled={planCell.disabled||!planCell.canSave} onClick={planCell.onSave}>保存</button>
+            <span className={`text-xs ${(diaryPreview??planCell.text).length>80?'text-rose-600':'text-slate-500'}`}>{(diaryPreview??planCell.text).length}/80</span>
+            <div className="inline-flex shrink-0 items-center gap-2">
+              {planCell.diaryPlans?.(setDiaryPreview)}
+              <button type="button" aria-label={`${row.date}の今後の予定を保存`} className="min-h-9 rounded-lg bg-primary px-3 text-xs font-semibold text-white disabled:opacity-40" disabled={diaryPreview!==null||planCell.disabled||!planCell.canSave} onClick={planCell.onSave}>保存</button>
+            </div>
           </div>}
           <div className="hidden print:block print:text-[18px] print:leading-snug whitespace-pre-wrap break-words">{row.content.futurePlan}</div>
         </div>

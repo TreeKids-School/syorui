@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';import fs from 'node:fs';import {createRequire} from 'node:module';
+import * as native from './test_helpers/clinicalMemorySdk.mjs';import * as common from './shared-records/clinicalRuntime.mjs';
+const require=createRequire(import.meta.url),ts=require('typescript');
+function load(name,imports={}){const exports={};new Function('exports','require',ts.transpileModule(fs.readFileSync('src/lib/'+name+'.ts','utf8'),{compilerOptions:{module:1,target:9}}).outputText)(exports,id=>imports[id]??(id==='../../shared-records/clinicalRuntime.mjs'?common:require(id)));return exports;}
+const {createFirestoreReadMeter,createMeteredFirestore}=load('firestoreReadMeter'),meter=createFirestoreReadMeter();meter.setActor(native.auth.currentUser.uid);
+let received=0,fail=false;
+const observed=snapshot=>{received+=snapshot.docs?snapshot.docs.length:snapshot.exists()?1:0;return snapshot;};
+const scope={officeId:'counter-office',childId:'fictional-child',date:'2026-12-18'},indexPath='offices/counter-office/summary_plan_presence/2026-12',canonicalPath='communicationRecords/'+common.recordKey(scope);
+const instrumented={...native,getDocFromServer:async ref=>observed(await native.getDocFromServer(ref)),getDocsFromServer:async ref=>observed(await native.getDocsFromServer(ref)),runTransaction:(db,callback,options)=>native.runTransaction(db,tx=>callback({...tx,get:async ref=>observed(await tx.get(ref)),set(ref,...args){if(fail&&ref.path===indexPath)throw Error('fictional index failure');return tx.set(ref,...args);}}),options)};
+const sdk=createMeteredFirestore(instrumented,meter),index=load('planPresenceIndex'),session=load('summaryReadSession'),diagnostics={measureRead:(_label,promise)=>promise};
+const {runTransactionWithMonitoring}=load('monitoringPlanTransaction',{'./meteredFirestore':sdk,'./firebase':{auth:native.auth,db:native.firestore},'./planPresenceIndex':index,'./summaryReadSession':session,'./readDiagnostics':diagnostics,'./monitoringPlanIndex':load('monitoringPlanIndex',{'./supportGoalPlan':load('supportGoalPlan')}),'./supportDailyUniqueness':load('supportDailyUniqueness',{'./meteredFirestore':sdk,'./readDiagnostics':diagnostics})});
+await native.setDoc(native.doc(native.firestore,canonicalPath),{...scope,scope,month:'2026-12',revision:1,fields:{body:'通信を保持',futurePlan:''}});
+await native.setDoc(native.doc(native.firestore,indexPath),index.buildPlanPresenceIndex([{childId:scope.childId,date:scope.date,source:'document',present:false,revision:1}]));
+const runtime=common.createClinicalRuntime({...sdk,runTransaction:runTransactionWithMonitoring},{db:native.firestore,auth:native.auth,app:'documents',maintainPlanPresence:false,initialEvidenceScope:()=>false});
+await runtime.loadMonth(scope.officeId,scope.childId,'2026-12');
+let verified=0;await runtime.saveShared(scope,{futurePlan:'カウンター有効中の保存'},1,async()=>{verified++;});
+assert.equal(verified,1);assert.equal(native.inspectLocalDatabase()[canonicalPath].fields.futurePlan,'カウンター有効中の保存');assert.equal(native.inspectLocalDatabase()[indexPath].sources[scope.childId][scope.date].document,true);
+assert.equal(meter.getSnapshot().received,received,'every native received document is counted once through nested save/index wrappers');
+fail=true;const before=native.inspectLocalDatabase();await assert.rejects(runtime.saveShared(scope,{futurePlan:'失敗する保存'},2,async()=>{}),/fictional/);assert.deepEqual(native.inspectLocalDatabase(),before);fail=false;
+assert.equal(meter.getSnapshot().received,received);assert.ok(meter.getSnapshot().errors>=1);
+const other=common.createClinicalRuntime(sdk,{db:native.firestore,auth:native.auth,app:'diary',maintainPlanPresence:true,initialEvidenceScope:()=>false});await other.loadMonth(scope.officeId,scope.childId,'2026-12');await other.saveShared(scope,{futurePlan:'別画面で先に保存'},2);
+const latest=native.inspectLocalDatabase();await assert.rejects(runtime.saveShared(scope,{futurePlan:'古い画面の入力'},2,async()=>{}),error=>error.code==='clinical-conflict');assert.deepEqual(native.inspectLocalDatabase(),latest);
+assert.equal(meter.getSnapshot().received,received,'failed conflict attempts also count each actual transaction read once');
+console.log('PASS: real shared saves with the meter keep access verification, canonical/index atomicity, conflict rejection and one count per native received document');

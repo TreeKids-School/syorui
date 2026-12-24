@@ -9,6 +9,8 @@ export function createDeferredTreeReader(read:(childId:string,officeId:string,mo
     const unique=[...new Set(dates)],missing=unique.filter(date=>!target.loaded.has(date)&&!target.pending.has(date));
     if(missing.length){const request=read(childId,officeId,month,missing).then(snapshot=>{for(const doc of snapshot.docs)target.records.set(doc.id,{id:doc.id,data:doc.data()});for(const date of missing)target.loaded.add(date);}).finally(()=>{for(const date of missing)target.pending.delete(date);});for(const date of missing)target.pending.set(date,request);}
     await Promise.all([...new Set(unique.flatMap(date=>target.pending.has(date)?[target.pending.get(date)!]:[]))]);return [...target.records.values()];
+  },cached(childId:string,officeId:string,month:string){
+    return [...(scopes.get(JSON.stringify([childId,officeId,month]))?.records.values()||[])];
   },clear(){scopes.clear();}};
 }
 /** 日報から既に取得した情報と、明示取得した通信を事業所・日付・更新時刻で照合する。 */

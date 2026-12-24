@@ -479,55 +479,6 @@ html, body {
     display: none !important;
   }
 
-  /* ===================================================
-     強行シート（縦 A4）: body.print-force
-     =================================================== */
-  body.print-force * {
-    visibility: hidden;
-  }
-
-  body.print-force #force-sheet-print,
-  body.print-force #force-sheet-print * {
-    visibility: visible;
-  }
-
-  body.print-force #force-sheet-print {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100% !important;
-    margin: 0 !important;
-    padding: 10mm !important;
-    box-sizing: border-box !important;
-  }
-
-  body.print-force .print\:hidden,
-  body.print-force td.print\:hidden,
-  body.print-force th.print\:hidden,
-  body.print-force button.print\:hidden {
-    display: none !important;
-    visibility: hidden !important;
-  }
-
-  body.print-force table {
-    border-collapse: collapse !important;
-    width: 100% !important;
-  }
-
-  body.print-force th,
-  body.print-force td {
-    font-size: 8.5pt !important;
-    padding: 3px 5px !important;
-    border-color: #1e293b !important;
-  }
-
-  body.print-force input,
-  body.print-force textarea {
-    font-size: 8.5pt !important;
-    color: #000 !important;
-    border: none !important;
-    background: transparent !important;
-  }
 }
 
 
