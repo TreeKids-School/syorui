@@ -9,6 +9,7 @@ import {getSynchronizedDocs} from '../lib/synchronizedQuery';
 import {readSummaryDaily} from '../lib/summaryDailyReads';
 import {SUMMARY_SAVED,summaryReadSession,type SummaryReadSession,type SummaryWriteChange} from '../lib/summaryReadSession';
 import {readSummaryPlanPresence} from '../lib/summaryPlanPresenceRead';
+import {prepareStaffPlanMonth} from '../lib/staffPlanMonth';
 import {ReadCounterSetting} from '../components/ReadCounter';
 import {resolveSummaryMonth,readSummaryMonth,rememberSummaryMonth} from '../lib/summaryMonthNavigation';
 import {futurePlanConflicts,treeCommunicationConflicts,legacySourcePlans} from '../lib/futurePlanConflicts';
@@ -683,7 +684,11 @@ export const MonthlySummary: React.FC<MonthlySummaryProps> = ({
         useSource('monitoring',()=>getRegisteredMonitoringMonth(selectedOfficeId,currentMonth)),
         // A ready index costs one document and must see saves from other devices on return.
         // Unprepared months retain the existing cache until explicit refresh or a local save.
-        useSource(presenceSource,()=>readMeter.measure('保存済みの今後の予定',readSummaryPlanPresence(selectedOfficeId,currentMonth,{allowLocalPreview:localPresencePreview})),!!communicationChange||localPresencePreview||(session.sources.get(presenceSource) as {indexed?:boolean}|undefined)?.indexed===true),
+        useSource(presenceSource,()=>readMeter.measure('保存済みの今後の予定',readSummaryPlanPresence(selectedOfficeId,currentMonth,{
+          allowLocalPreview:localPresencePreview,
+          prepareMonth:import.meta.env.MODE==='production'&&['test-syorui.web.app','test-syorui.firebaseapp.com'].includes(window.location.hostname)
+            ?prepareStaffPlanMonth(()=>adoptionScope.current===readScope):undefined
+        })),!!communicationChange||localPresencePreview||(session.sources.get(presenceSource) as {indexed?:boolean}|undefined)?.indexed===true),
       ]);
       if(auth.currentUser!==owner)return;
       if(session.waitingCompletion===completionChange)session.waitingCompletion=0;

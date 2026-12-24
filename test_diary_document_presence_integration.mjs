@@ -66,3 +66,26 @@ assert.equal(queries,1);assert.equal(docReads,0,'raw document row read does not 
 assert.equal(rows.docs[0].data().content.futurePlan,'古い表示用コピー','the raw row baseline is not replaced by canonical preview text');
 assert.equal(raw.acceptCleanDocument(rows.docs[0],scope).revision,1);
 console.log('PASS: new getDocumentRows compatibility API retains raw clean handles with zero additional shared/evidence reads');
+
+const service=load('diaryFuturePlanSubmissions',{...imports,'./clinicalFirestore':sdk});
+const candidate=service.validateDiarySubmission(request.id,request.payload,scope);
+const receiptPath='futurePlanSubmissionReceipts/'+candidate.id;
+const adopt=(text,base)=>documents.saveShared(scope,{futurePlan:text},base.revision,
+  tx=>service.verifyDiarySubmission(tx,candidate),[service.diaryReceiptOperation(candidate,text)],{futurePlan:base.fields.futurePlan});
+await adopt(candidate.futurePlan,state[canonicalPath]);
+const accepted=sdk.inspectLocalDatabase();
+assert.equal(accepted[receiptPath].status,'accepted');
+const repeated=await adopt(candidate.futurePlan,accepted[canonicalPath]);
+assert.equal(repeated[0].fields.futurePlan,candidate.futurePlan);
+assert.deepEqual(sdk.inspectLocalDatabase()[canonicalPath],accepted[canonicalPath]);
+assert.deepEqual(sdk.inspectLocalDatabase()[indexPath],accepted[indexPath]);
+await adopt('取り込み後の追記',accepted[canonicalPath]);
+const edited=sdk.inspectLocalDatabase();
+assert.equal(edited[canonicalPath].fields.futurePlan,'取り込み後の追記');
+assert.deepEqual(edited[receiptPath],accepted[receiptPath]);
+await assert.rejects(adopt('別画面からの変更',accepted[canonicalPath]),{code:'clinical-conflict'});
+assert.deepEqual(sdk.inspectLocalDatabase(),edited);
+await sdk.setDoc(sdk.doc(sdk.firestore,receiptPath),{...accepted[receiptPath],childId:'wrong'});
+await assert.rejects(adopt('別の入力',edited[canonicalPath]),{code:'diary-receipt-mismatch'});
+assert.deepEqual(sdk.inspectLocalDatabase()[canonicalPath],edited[canonicalPath]);
+console.log('PASS: repeated diary adoption, edited text, immutable receipt, conflict and invalid receipt');

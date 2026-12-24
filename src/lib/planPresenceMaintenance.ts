@@ -19,7 +19,7 @@ export async function inspectPlanPresenceReadiness(officeId:string,month:string)
     canInitialize:writers?.protocolVersion===2&&writers.documents===true&&writers.diary===true&&writers.legacyWritesBlocked===true};
 }
 
-/** Explicit maintenance adapter only. Not called by page loads, saves or refreshes. */
+/** Full month scan for a one-time build or explicit maintenance only. */
 export function planPresenceMaintenanceIO():PresenceBootstrapIO{
   const owner=auth.currentUser;if(!owner)throw Error('ログイン状態を確認してください。');
   const assertOwner=()=>{if(auth.currentUser!==owner)throw Error('アカウントが変わりました。');};

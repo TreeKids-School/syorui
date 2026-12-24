@@ -60,6 +60,17 @@ export async function commitPlanPresenceBootstrap(io:PresenceBootstrapIO,prepare
   });
 }
 
+/** Rebuild the derived month only. Never assert that legacy writes are blocked. */
+export function checkedStaffMonth(latest:Partial<PlanPresenceIndex>|undefined,prepared:Awaited<ReturnType<typeof preparePlanPresenceBootstrap>>){
+  assertScope(prepared.scope);
+  if(latest?.initialized===true||!unchanged(latest,prepared.before))throw Error('確認中に予定が変更されました。表を更新してください。');
+  const {officeId,month}=prepared.scope;
+  const value={...latest,...prepared.index,initialized:false,staffRollout:{version:1 as const,officeId,month,
+    generation:prepared.index.generation,checkedAt:new Date().toISOString()}};
+  if(new TextEncoder().encode(JSON.stringify(value)).byteLength>700000)throw Error('予定一覧の容量上限を超えています。');
+  return value;
+}
+
 /** Explicit DEV-only experiment: do not declare readiness for public clients. */
 export function localPlanPresencePreview(latest:Partial<PlanPresenceIndex>|undefined,prepared:Awaited<ReturnType<typeof preparePlanPresenceBootstrap>>,capturedAt:string){
   assertScope(prepared.scope);

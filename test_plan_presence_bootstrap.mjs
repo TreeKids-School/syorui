@@ -44,6 +44,57 @@ assert.equal(preview.localPreview.complete,true);
 assert.throws(()=>bootstrap.localPlanPresencePreview({...previewBefore,generation:999},previewPrepared,'2026-12-24T08:00:00Z'),/再取得/);
 assert.throws(()=>bootstrap.localPlanPresencePreview({...previewBefore,initialized:true},{...previewPrepared,before:JSON.stringify({...previewBefore,initialized:true})},'2026-12-24T08:00:00Z'),/完成済み/);
 const {createSummaryPlanPresenceReader}=load('summaryPlanPresenceReader',{'./planPresenceIndex':index});
+let monthly=preview,scans=0,checks=0;
+const activeReader=createSummaryPlanPresenceReader({
+  readIndex:async()=>{checks++;return {data:()=>monthly};},
+  readFallback:async()=>{throw Error('unexpected fallback');}
+});
+const rollout={prepareMonth:async(office,month,before)=>{
+  scans++;
+  const build=await bootstrap.preparePlanPresenceBootstrap({...io,readIndex:async()=>before},{officeId:office,month});
+  assert.throws(()=>bootstrap.checkedStaffMonth({...monthly,generation:monthly.generation+1},build),/変更/);
+  monthly=bootstrap.checkedStaffMonth(monthly,build);
+  return {value:monthly,reads:72};
+}};
+const firstCheck=await activeReader(scope.officeId,scope.month,rollout);
+assert.equal(firstCheck.incrementalReadUsage.serverReads,73);
+assert.equal(monthly.initialized,false);
+assert.equal(index.hasCheckedMonth(monthly,'different',scope.month),false);
+assert.equal(index.hasCheckedMonth(monthly,scope.officeId,'2026-11'),false);
+monthly=index.applyPlanPresenceChanges(monthly,[{childId,date,source:'document',present:false,revision:4}]);
+for(let i=0;i<3;i++){
+  const read=await activeReader(scope.officeId,scope.month,rollout);
+  assert.equal(read.docs.length,1);assert.equal(read.children[childId][date],true);
+}
+assert.equal(scans,1);assert.equal(checks,4);
+console.log('PASS: checked rollout first scan, concurrent refusal, office/month isolation, three one-document refreshes');
+{
+  let current=true,stored,commits=0;
+  const auth={currentUser:{}};
+  const api=load('staffPlanMonth',{
+    './firebase':{auth,db:{}},
+    './planPresenceIndex':index,'./planPresenceBootstrap':bootstrap,
+    './summaryReadSession':load('summaryReadSession'),
+    './planPresenceMaintenance':{planPresenceMaintenanceIO:()=>io},
+    './meteredFirestore':{doc:(_, ...parts)=>parts.join('/'),runTransaction:(_,work)=>work({
+      get:async()=>({data:()=>stored}),set:(ref,value)=>{
+        assert.equal(ref,'offices/fictional-office/summary_plan_presence/2026-12');
+        stored=value;commits++;
+      }
+    })}
+  });
+  const prepareMonth=api.prepareStaffPlanMonth(()=>current);
+  const result=await prepareMonth(scope.officeId,scope.month,undefined);
+  assert.equal(result.reads,72);
+  assert.equal(index.hasCheckedMonth(stored,scope.officeId,scope.month),true);
+  await prepareMonth(scope.officeId,scope.month,undefined);
+  assert.equal(commits,1,'a parallel winner cannot be overwritten');
+  current=false;
+  await assert.rejects(prepareMonth(scope.officeId,scope.month,undefined),/表示対象/);
+  current=true;auth.currentUser={};
+  await assert.rejects(prepareMonth(scope.officeId,scope.month,undefined),/表示対象/);
+  assert.equal(commits,1);
+}
 let previewReads=0,previewFallback=0;
 const previewReader=createSummaryPlanPresenceReader({readIndex:async()=>{previewReads++;return {data:()=>preview};},readFallback:async()=>{previewFallback++;return {docs:[],children:{}};}});
 for(let update=0;update<4;update++)assert.equal((await previewReader(scope.officeId,scope.month,{allowLocalPreview:true})).indexed,true);

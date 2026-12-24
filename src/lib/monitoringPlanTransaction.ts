@@ -22,6 +22,9 @@ export async function runTransactionWithMonitoring<T>(
   const {result,indexWrites,summaryWrites}=await runTransaction(db,async tx=>{
     const reads=new Map<string,Promise<DocumentSnapshot>>();
     const writes:Write[]=[];
+    // Local to this transaction attempt. Never replace an existing acceptance
+    // timestamp or author when the same diary candidate is selected again.
+    const preservedReceipts=new Set<string>();
     const read=(ref:DocumentReference)=>{
       if(!['professionalPlans','daily_reports','communicationRecords'].includes(ref.parent.id))return tx.get(ref);
       const pending=reads.get(ref.path);
@@ -32,7 +35,9 @@ export async function runTransactionWithMonitoring<T>(
     };
     const staged={
       get:read,
+      preserveDiaryReceipt(id:string){preservedReceipts.add(id);},
       set(ref:DocumentReference,data:DocumentData,options?:{merge?:boolean;mergeFields?:string[]}){
+        if(ref.parent.id==='futurePlanSubmissionReceipts'&&preservedReceipts.has(ref.id))return staged;
         const patch=options?.mergeFields?Object.fromEntries(options.mergeFields.filter(field=>typeof field==='string'&&Object.hasOwn(data,field)).map(field=>[field,data[field]])):data;
         writes.push({ref,data:patch,merge:options?.merge||!!options?.mergeFields,
           apply:()=>options?tx.set(ref,data,options):tx.set(ref,data)});

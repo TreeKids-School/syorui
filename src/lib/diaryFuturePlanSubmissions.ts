@@ -26,5 +26,15 @@ export function diaryReceiptOperation(value:DiarySubmission,text:string){return 
 export async function verifyDiarySubmission(tx:Transaction,value:DiarySubmission){
   const [source,receipt]=await Promise.all([tx.get(doc(db,'futurePlanSubmissions',value.id)),tx.get(doc(db,'futurePlanSubmissionReceipts',value.id))]);
   if(!source.exists()||diarySubmissionSignature(validateDiarySubmission(value.id,source.data(),value))!==diarySubmissionSignature(value))throw Error('日誌から届いた予定が変更されました。再取得してください。');
-  if(receipt.exists())throw Error('この予定はすでに採用済みです。候補を再取得してください。');
+  if(!receipt.exists())return;
+  const saved=receipt.data();
+  if(saved.schemaVersion!==1||saved.status!=='accepted'||saved.officeId!==value.officeId||
+    saved.childId!==value.childId||saved.date!==value.date||saved.submissionSignature!==diarySubmissionSignature(value)){
+    throw Object.assign(Error('日誌の取り込み記録が一致しません。'),{code:'diary-receipt-mismatch'});
+  }
+  // Keep the original receipt. The common runtime still checks the editor's
+  // baseline and the current canonical text, including after a concurrent edit.
+  const staged=tx as Transaction & {preserveDiaryReceipt?:(id:string)=>void};
+  if(!staged.preserveDiaryReceipt)throw Error('この予定はすでに採用済みです。候補を再取得してください。');
+  staged.preserveDiaryReceipt(value.id);
 }
